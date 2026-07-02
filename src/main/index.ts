@@ -49,6 +49,10 @@ function resetWebContentsZoom(wc: Electron.WebContents | null | undefined) {
 }
 
 function createWindow(): void {
+  if (process.platform === 'darwin' && app.dock) {
+    app.dock.setIcon(icon)
+  }
+
   // Create the browser window.
   mainWindow = new BrowserWindow({
     width: 900,

@@ -16,7 +16,6 @@ import {
   message,
   Dropdown,
   Tooltip,
-  Tabs,
 } from 'antd';
 import {
   PlusOutlined,
@@ -25,14 +24,13 @@ import {
   UserOutlined,
   LogoutOutlined,
   CodeOutlined,
-  LoginOutlined,
   DeleteOutlined,
   ReloadOutlined,
-  EditOutlined,
-  CrownOutlined,
+  EyeOutlined,
   GlobalOutlined,
   StopOutlined,
   ExclamationCircleOutlined,
+  CopyOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
@@ -78,22 +76,20 @@ const isExpired = (expiresAt?: string) => {
   return Number.isFinite(t) && t > 0 && t <= Date.now();
 };
 
+const getDefaultRoomName = () => `面试 ${Math.floor(Math.random() * 100) + 1}`;
+const DEFAULT_ROOM_PASSWORD = '123456';
+
 const Dashboard: React.FC = () => {
   const [rooms, setRooms] = useState<Room[]>([]);
-  const [myCreatedRooms, setMyCreatedRooms] = useState<Room[]>([]);
   const [loading, setLoading] = useState(false);
-  const [myRoomsLoading, setMyRoomsLoading] = useState(false);
   const [createModalVisible, setCreateModalVisible] = useState(false);
-  const [joinModalVisible, setJoinModalVisible] = useState(false);
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editingRoom, setEditingRoom] = useState<Room | null>(null);
-  const [activeTab, setActiveTab] = useState('active-rooms');
   // 🔧 Password temporarily disabled
   // const [visiblePasswords, setVisiblePasswords] = useState<Set<string>>(new Set());
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const [form] = Form.useForm();
-  const [joinForm] = Form.useForm();
   const [editForm] = Form.useForm();
   const { t, i18n } = useTranslation();
 
@@ -106,6 +102,52 @@ const Dashboard: React.FC = () => {
     } catch {
       return false;
     }
+  };
+
+  const getRoomCreatorUsername = (room: Room) => {
+    const creator = room.members.find(member => member.role === 'admin');
+    return creator?.user?.username || user?.username || '';
+  };
+
+  const getTencentMeetingCode = (room: Room) => {
+    const description = room.description || '';
+    const match =
+      description.match(/Tencent Meeting:\s*([0-9-]+)/i) ||
+      description.match(/会议号[：:]\s*([0-9-]+)/);
+    return match?.[1]?.trim() || '';
+  };
+
+  const getTencentMeetingJoinUrl = (room: Room) => {
+    const description = room.description || '';
+    const match =
+      description.match(/Join URL:\s*(https?:\/\/\S+)/i) ||
+      description.match(/入会链接[：:]\s*(https?:\/\/\S+)/);
+    return match?.[1]?.trim() || '';
+  };
+
+  const copyRoomSetupInfo = async (room: Room) => {
+    const lines = [
+      `${t('auth.username') || '用户名'}: ${getRoomCreatorUsername(room)}`,
+      `${t('auth.password') || '密码'}: ${DEFAULT_ROOM_PASSWORD}`,
+    ];
+    const meetingCode = getTencentMeetingCode(room);
+    const joinUrl = getTencentMeetingJoinUrl(room);
+    if (meetingCode) lines.push(`${t('room.tencentMeetingCode') || '会议号'}: ${meetingCode}`);
+    if (joinUrl) lines.push(`${t('room.tencentMeetingUrl') || '会议链接'}: ${joinUrl}`);
+    if (room.coderpadUrl) lines.push(`Code URL: ${room.coderpadUrl}`);
+    if (room.systemDesignUrl) lines.push(`${t('room.systemDesignUrlLabel') || '系统设计 URL'}: ${room.systemDesignUrl}`);
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      message.success(t('room.setupInfoCopied') || '会议信息已复制');
+    } catch {
+      message.error(t('room.setupInfoCopyFailed') || '复制会议信息失败');
+    }
+  };
+
+  const openCreateRoomModal = () => {
+    form.setFieldsValue({ name: getDefaultRoomName() });
+    setCreateModalVisible(true);
   };
 
   useEffect(() => {
@@ -142,25 +184,13 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  const loadMyCreatedRooms = async () => {
-    try {
-      setMyRoomsLoading(true);
-      const response = await roomsAPI.getMyRooms('created');
-      setMyCreatedRooms(response.data);
-    } catch (error) {
-      message.error(t('dashboard.loadRoomsFailed'));
-    } finally {
-      setMyRoomsLoading(false);
-    }
-  };
-
-
   const handleCreateRoom = async (values: any) => {
     try {
       const url = (values?.coderpadUrl || '').trim();
       const systemDesignUrl = (values?.systemDesignUrl || '').trim();
       const payload: any = {
         ...values,
+        name: (values?.name || '').trim() || getDefaultRoomName(),
         coderpadUrl: url || undefined,
         systemDesignUrl: systemDesignUrl || undefined,
       };
@@ -176,6 +206,12 @@ const Dashboard: React.FC = () => {
 
       if (!payload.systemDesignUrl) {
         delete payload.systemDesignUrl;
+      }
+
+      const createdRoomsResponse = await roomsAPI.getMyRooms('created');
+      const previousCreatedRooms: Room[] = createdRoomsResponse.data || [];
+      if (previousCreatedRooms.length > 0) {
+        await Promise.all(previousCreatedRooms.map(room => roomsAPI.deleteRoom(room.id)));
       }
 
       await roomsAPI.createRoom(payload);
@@ -236,9 +272,6 @@ const Dashboard: React.FC = () => {
       setEditingRoom(null);
       editForm.resetFields();
       refreshCurrentTab();
-      if (activeTab === 'my-rooms') {
-        loadMyCreatedRooms();
-      }
     } catch (error: any) {
       const serverMessage = error?.response?.data?.message;
       const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
@@ -265,9 +298,6 @@ const Dashboard: React.FC = () => {
           setEditingRoom(null);
           editForm.resetFields();
           refreshCurrentTab();
-          if (activeTab === 'my-rooms') {
-            loadMyCreatedRooms();
-          }
         } catch (error: any) {
           const serverMessage = error?.response?.data?.message;
           const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
@@ -306,24 +336,6 @@ const Dashboard: React.FC = () => {
     }
   };
 
-  const handleJoinByCode = async (values: any) => {
-    try {
-      // 🔧 Password temporarily disabled: join by code no longer requires password
-      await roomsAPI.joinRoomByCode(values.roomCode);
-      message.success(t('room.alreadyJoined'));
-      setJoinModalVisible(false);
-      joinForm.resetFields();
-      // Navigate to the room
-      const roomResponse = await roomsAPI.getRoomByCode(values.roomCode);
-      navigate(`/room/${roomResponse.data.id}`);
-      refreshCurrentTab(); // Refresh room list
-    } catch (error: any) {
-      const serverMessage = error?.response?.data?.message;
-      const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
-      message.error(displayMessage || t('dashboard.joinRoomFailed'));
-    }
-  };
-
   // 已按需求移除「复制房间号」入口
 
   const changeLanguage = (lang: string) => {
@@ -342,9 +354,6 @@ const Dashboard: React.FC = () => {
           await roomsAPI.leaveRoom(roomId);
           message.success(t('dashboard.leaveRoomSuccess'));
           refreshCurrentTab();
-          if (activeTab === 'my-rooms') {
-            loadMyCreatedRooms();
-          }
         } catch (error: any) {
           message.error(t('dashboard.leaveRoomFailed'));
         }
@@ -367,14 +376,7 @@ const Dashboard: React.FC = () => {
 
 
   const refreshCurrentTab = () => {
-    switch (activeTab) {
-      case 'active-rooms':
-        loadRooms();
-        break;
-      case 'my-rooms':
-        loadMyCreatedRooms();
-        break;
-    }
+    loadRooms();
   };
 
   const handleDeleteRoom = async (roomId: string, roomName: string) => {
@@ -426,29 +428,6 @@ const Dashboard: React.FC = () => {
         message.error(t('dashboard.loadRoomsFailed'));
       }
     }
-  };
-
-  const handleEndRoom = async (roomId: string, _roomName: string) => {
-    Modal.confirm({
-      title: t('editor.confirmEndRoom'),
-      content: t('editor.endRoomWarning'),
-      okText: t('editor.confirmEnd'),
-      cancelText: t('common.cancel'),
-      okType: 'danger',
-      onOk: async () => {
-        try {
-          await roomsAPI.endRoom(roomId);
-          message.success(t('editor.roomEndSuccess'));
-          refreshCurrentTab(); // 重新加载房间列表
-        } catch (error: any) {
-          if (error.response?.data?.message) {
-            message.error(error.response.data.message);
-          } else {
-            message.error(t('editor.endRoomFailed'));
-          }
-        }
-      }
-    });
   };
 
   const getStatusColor = (status: string) => {
@@ -552,16 +531,9 @@ const Dashboard: React.FC = () => {
                 {t('common.refresh')}
               </Button>
               <Button
-                icon={<LoginOutlined />}
-                onClick={() => setJoinModalVisible(true)}
-                size="small"
-              >
-                {t('room.joinRoom')}
-              </Button>
-              <Button
                 type="primary"
                 icon={<PlusOutlined />}
-                onClick={() => setCreateModalVisible(true)}
+                onClick={openCreateRoomModal}
                 size="small"
               >
                 {t('room.createRoom')}
@@ -569,27 +541,14 @@ const Dashboard: React.FC = () => {
             </Space>
           </div>
 
-          <Tabs
-            activeKey={activeTab}
-            onChange={(key) => {
-              setActiveTab(key);
-              if (key === 'my-rooms' && myCreatedRooms.length === 0) {
-                loadMyCreatedRooms();
-              }
-            }}
-            items={[
-              {
-                key: 'active-rooms',
-                label: t('room.activeRooms'),
-                children: (
-
-                  <List
+          <List
                     grid={{ gutter: 16, xs: 1, sm: 2, md: 3, lg: 3, xl: 4, xxl: 4 }}
                     dataSource={rooms}
                     loading={loading}
                     renderItem={(room) => {
                       const userMember = room.members.find(m => m.user.id === user?.id);
                       const isCreator = userMember?.role === 'admin';
+                      const meetingCode = getTencentMeetingCode(room);
 
                       return (
                         <List.Item>
@@ -627,16 +586,22 @@ const Dashboard: React.FC = () => {
                                   {t('common.enter')}
                                 </Button>
                               </Tooltip>,
-                              null,
+                              <Tooltip title={t('room.copySetupInfoHint') || '复制用户名、会议号、会议链接、Code URL 和系统设计 URL'}>
+                                <Button
+                                  icon={<CopyOutlined />}
+                                  onClick={() => copyRoomSetupInfo(room)}
+                                  size="small"
+                                  aria-label={t('room.copySetupInfo') || '一键复制'}
+                                />
+                              </Tooltip>,
                               (isCreator || user?.role === 'admin') ? (
-                                <Tooltip title={t('common.edit')}>
+                                <Tooltip title="编辑&查看">
                                   <Button
-                                    icon={<EditOutlined />}
+                                    icon={<EyeOutlined />}
                                     onClick={() => handleOpenEditRoom(room)}
                                     size="small"
-                                  >
-                                    {t('common.edit')}
-                                  </Button>
+                                    aria-label="编辑&查看"
+                                  />
                                 </Tooltip>
                               ) : null,
                               isCreator ? (
@@ -646,9 +611,8 @@ const Dashboard: React.FC = () => {
                                     icon={<DeleteOutlined />}
                                     onClick={() => handleDeleteRoom(room.id, room.name)}
                                     size="small"
-                                  >
-                                    {t('common.delete')}
-                                  </Button>
+                                    aria-label={t('common.delete')}
+                                  />
                                 </Tooltip>
                               ) : (
                                 <Tooltip title={t('room.leaveRoom')}>
@@ -657,9 +621,8 @@ const Dashboard: React.FC = () => {
                                     icon={<LogoutOutlined />}
                                     onClick={() => handleLeaveRoom(room.id, room.name)}
                                     size="small"
-                                  >
-                                    {t('common.exit')}
-                                  </Button>
+                                    aria-label={t('common.exit')}
+                                  />
                                 </Tooltip>
                               ),
                             ].filter(Boolean)}
@@ -704,19 +667,32 @@ const Dashboard: React.FC = () => {
                                       {room.roomCode}
                                     </Tag>
                                   </div>
-                                  {/* 创建者标识 */}
-                                  {isCreator && (
-                                    <Tag color="gold" icon={<CrownOutlined />} style={{
-                                      margin: 0,
-                                      fontSize: '9px',
-                                      padding: '1px 4px',
-                                      lineHeight: '1.2'
-                                    }}>
-                                      {t('room.creator')}
-                                    </Tag>
-                                  )}
                                 </div>
                               </div>
+
+                              {meetingCode && (
+                                <div
+                                  style={{
+                                    background: '#fff7e6',
+                                    border: '1px solid #ffd591',
+                                    color: '#ad4e00',
+                                    borderRadius: 4,
+                                    padding: '5px 8px',
+                                    marginBottom: 8,
+                                    fontSize: 14,
+                                    fontWeight: 700,
+                                    lineHeight: '20px',
+                                    width: '100%',
+                                    minHeight: 30,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  title={`腾讯会议：${meetingCode}`}
+                                >
+                                  腾讯会议：{meetingCode}
+                                </div>
+                              )}
 
                               {/* 描述 */}
                               <div style={{
@@ -819,273 +795,12 @@ const Dashboard: React.FC = () => {
                                   </Tooltip>
                                 )}
                               </div>
-
-                              {/* 底部信息 */}
-                              <div style={{ marginTop: 'auto' }}>
-                                <Text type="secondary" style={{ fontSize: '10px', lineHeight: '1.2' }}>
-                                  {t('room.onlineUsers')}: {room.onlineCount !== undefined ? room.onlineCount : room.members.filter((m: any) => m.isOnline).length}
-                                </Text>
-                              </div>
                             </div>
                           </Card>
                         </List.Item>
                       );
                     }}
                   />
-              ),
-            },
-            {
-              key: 'my-rooms',
-              label: t('room.myRooms'),
-              children: (
-                <List
-                  grid={{ gutter: 16, xs: 1, sm: 2, md: 3, lg: 3, xl: 4, xxl: 4 }}
-                  dataSource={myCreatedRooms}
-                  loading={myRoomsLoading}
-                  renderItem={(room) => {
-                    return (
-                      <List.Item>
-                        <Card
-                          hoverable
-                          style={{
-                            height: '200px',
-                            display: 'flex',
-                            flexDirection: 'column'
-                          }}
-                          styles={{
-                            body: {
-                              padding: '8px',
-                              flex: 1,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              overflow: 'hidden'
-                            },
-                            actions: {
-                              padding: '8px 4px',
-                              display: 'flex',
-                              justifyContent: 'space-around',
-                              gap: '4px'
-                            }
-                          }}
-                          actions={[
-                            <Tooltip title={room.status === 'ended' ? t('room.cannotEnterEndedRoom') : t('room.enterRoom')}>
-                              <Button
-                                type="primary"
-                                icon={<CodeOutlined />}
-                                onClick={() => handleJoinRoom(room.id)}
-                                size="small"
-                                disabled={room.status === 'ended'}
-                              >
-                                {t('common.enter')}
-                              </Button>
-                            </Tooltip>,
-                          null,
-                            <Tooltip title={t('room.deleteRoom')}>
-                              <Button
-                                danger
-                                icon={<DeleteOutlined />}
-                                onClick={() => handleDeleteRoom(room.id, room.name)}
-                                size="small"
-                              >
-                                {t('common.delete')}
-                              </Button>
-                            </Tooltip>,
-                          ]}
-                        >
-                          <div style={{ flex: 1, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-                            {/* 头部：状态图标 + 标题 + 房间号 */}
-                            <div style={{ display: 'flex', alignItems: 'flex-start', marginBottom: '6px' }}>
-                              <div style={{ marginRight: '6px', marginTop: '1px' }}>
-                                {room.status === 'normal' ? (
-                                  <PlayCircleOutlined style={{ fontSize: 16, color: '#52c41a' }} />
-                                ) : (
-                                  <PauseCircleOutlined style={{ fontSize: 16, color: '#ff4d4f' }} />
-                                )}
-                              </div>
-                              <div style={{ flex: 1, minWidth: 0 }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '3px' }}>
-                                  <Text strong style={{
-                                    fontSize: '13px',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    whiteSpace: 'nowrap',
-                                    flex: 1,
-                                    lineHeight: '1.2'
-                                  }}>
-                                    {room.name}
-                                  </Text>
-                                  {room.coderpadUrl && isExpired(room.coderpadExpiresAt) && (
-                                    <Tooltip title={t('room.codeLinkExpiredHoverHint') || '房间代码链接已经过期，请更新'}>
-                                      <ExclamationCircleOutlined style={{ color: '#ff4d4f', fontSize: 14 }} />
-                                    </Tooltip>
-                                  )}
-                                  {room.status === 'normal' && (
-                                    <Tooltip title={t('room.endRoom')}>
-                                      <Button
-                                        danger
-                                        size="small"
-                                        icon={<StopOutlined />}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          handleEndRoom(room.id, room.name);
-                                        }}
-                                        style={{
-                                          fontSize: '10px',
-                                          height: '20px',
-                                          minWidth: 'auto',
-                                          padding: '0 6px',
-                                          lineHeight: '1'
-                                        }}
-                                      >
-                                        {t('room.endRoom')}
-                                      </Button>
-                                    </Tooltip>
-                                  )}
-                                  <Tag
-                                    color="purple"
-                                    style={{
-                                      margin: 0,
-                                      fontSize: '9px',
-                                      fontFamily: 'monospace',
-                                      padding: '1px 4px',
-                                      lineHeight: '1.2'
-                                    }}
-                                  >
-                                    {room.roomCode}
-                                  </Tag>
-                                </div>
-                                {/* 创建者标识 */}
-                                <Tag color="gold" icon={<CrownOutlined />} style={{
-                                  margin: 0,
-                                  fontSize: '9px',
-                                  padding: '1px 4px',
-                                  lineHeight: '1.2'
-                                }}>
-                                  {t('room.creator')}
-                                </Tag>
-                              </div>
-                            </div>
-
-                            {/* 描述 */}
-                            <div style={{
-                              flex: 1,
-                              overflow: 'hidden',
-                              marginBottom: '8px'
-                            }}>
-                              <Text
-                                type="secondary"
-                                style={{
-                                  display: '-webkit-box',
-                                  WebkitLineClamp: 2,
-                                  WebkitBoxOrient: 'vertical',
-                                  overflow: 'hidden',
-                                  fontSize: '11px',
-                                  lineHeight: '1.3',
-                                  wordBreak: 'break-word'
-                                }}
-                              >
-                                {room.description || t('room.noDescription')}
-                              </Text>
-                            </div>
-
-                            {/* 标签区域 */}
-                            <div style={{
-                              display: 'flex',
-                              flexWrap: 'wrap',
-                              gap: '3px',
-                              alignItems: 'center',
-                              marginBottom: '6px',
-                              minHeight: '18px'
-                            }}>
-                              {/*
-                                🔧 Password temporarily disabled:
-                                {room.password && (
-                                  <Tooltip title={visiblePasswords.has(room.id) ? t('room.passwordVisible') : t('room.passwordHidden')}>
-                                    <Tag
-                                      color="orange"
-                                      icon={visiblePasswords.has(room.id) ? <EyeInvisibleOutlined /> : <EyeOutlined />}
-                                      style={{
-                                        margin: 0,
-                                        fontSize: '9px',
-                                        cursor: 'pointer',
-                                        padding: '1px 4px',
-                                        lineHeight: '1.2'
-                                      }}
-                                      onClick={() => togglePasswordVisibility(room.id)}
-                                    >
-                                      {visiblePasswords.has(room.id) ? room.password : t('room.roomPassword')}
-                                    </Tag>
-                                  </Tooltip>
-                                )}
-                              */}
-                              <Tag color={getStatusColor(room.status)} style={{
-                                margin: 0,
-                                fontSize: '9px',
-                                padding: '1px 4px',
-                                lineHeight: '1.2'
-                              }}>
-                                {getStatusText(room.status)}
-                              </Tag>
-                      {/* 外部链接房间：列表页不展示语言/代码标识 */}
-                      {!room.coderpadUrl && (
-                        <Tag color="blue" style={{
-                          margin: 0,
-                          fontSize: '9px',
-                          padding: '1px 4px',
-                          lineHeight: '1.2'
-                        }}>
-                          {room.language}
-                        </Tag>
-                      )}
-                              {room.coderpadUrl && (
-                                <Tooltip title={t('room.coderpadRoomHint') || ''}>
-                                  <Tag
-                                    icon={<GlobalOutlined />}
-                                    color="geekblue"
-                                    style={{
-                                      margin: 0,
-                                      fontSize: '9px',
-                                      padding: '1px 4px',
-                                      lineHeight: '1.2'
-                                    }}
-                                  >
-                                    {t('room.sharedLinkTag') || '外部链接'}
-                                  </Tag>
-                                </Tooltip>
-                              )}
-
-                              {room.coderpadUrl && isExpired(room.coderpadExpiresAt) && (
-                                <Tooltip title={t('room.codeLinkExpiredHoverHint') || '房间代码链接已经过期，请更新'}>
-                                  <Tag color="red" style={{
-                                    margin: 0,
-                                    fontSize: '9px',
-                                    padding: '1px 4px',
-                                    lineHeight: '1.2',
-                                    cursor: 'help',
-                                  }}>
-                                    {t('room.codeLinkExpired') || '链接已过期'}
-                                  </Tag>
-                                </Tooltip>
-                              )}
-                            </div>
-
-                            {/* 底部信息 */}
-                            <div style={{ marginTop: 'auto' }}>
-                              <Text type="secondary" style={{ fontSize: '10px', lineHeight: '1.2' }}>
-                                {t('room.onlineUsers')}: {room.onlineCount !== undefined ? room.onlineCount : room.members.filter((m: any) => m.isOnline).length}
-                              </Text>
-                            </div>
-                          </div>
-                        </Card>
-                      </List.Item>
-                    );
-                  }}
-                />
-              ),
-            },
-           
-          ]}
-          />
         </div>
 
         <Modal
@@ -1201,51 +916,6 @@ const Dashboard: React.FC = () => {
                 <Button onClick={() => {
                   setCreateModalVisible(false);
                   form.resetFields();
-                }}>
-                  {t('common.cancel')}
-                </Button>
-              </Space>
-            </Form.Item>
-          </Form>
-        </Modal>
-
-        <Modal
-          title={t('room.joinRoom')}
-          open={joinModalVisible}
-          onCancel={() => {
-            setJoinModalVisible(false);
-            joinForm.resetFields();
-          }}
-          footer={null}
-        >
-          <Form
-            form={joinForm}
-            layout="vertical"
-            onFinish={handleJoinByCode}
-          >
-            <Form.Item
-              name="roomCode"
-              label={t('room.roomCode')}
-              rules={[{ required: true, message: t('room.roomCode') }]}
-            >
-              <Input placeholder={t('room.roomCode')} maxLength={6} />
-            </Form.Item>
-
-            {/*
-              🔧 Password temporarily disabled:
-              <Form.Item name="password" label={t('room.roomPassword')}>
-                <Input.Password placeholder={t('room.roomPassword')} />
-              </Form.Item>
-            */}
-
-            <Form.Item>
-              <Space>
-                <Button type="primary" htmlType="submit">
-                  {t('room.joinRoom')}
-                </Button>
-                <Button onClick={() => {
-                  setJoinModalVisible(false);
-                  joinForm.resetFields();
                 }}>
                   {t('common.cancel')}
                 </Button>
