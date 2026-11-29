@@ -4,9 +4,6 @@ interface AppConfig {
     baseURL: string;
     timeout: number;
   };
-  websocket: {
-    yjsUrl: string;
-  };
   app: {
     name: string;
     version: string;
@@ -16,7 +13,6 @@ interface AppConfig {
     enableRegistration: boolean;
     enableRoomPassword: boolean;
     maxRoomMembers: number;
-    autoSaveInterval: number;
   };
 }
 
@@ -25,9 +21,6 @@ const defaultConfig: AppConfig = {
   api: {
     baseURL: 'http://localhost:3000',  // 本地开发API
     timeout: 10000,
-  },
-  websocket: {
-    yjsUrl: 'ws://localhost:1234',     // 本地YJS WebSocket
   },
   app: {
     name: 'Interview Collaboration System',
@@ -38,7 +31,6 @@ const defaultConfig: AppConfig = {
     enableRegistration: false,
     enableRoomPassword: true,
     maxRoomMembers: 10,
-    autoSaveInterval: 3000,
   },
 };
 
@@ -70,7 +62,6 @@ const getConfigFromEnv = (): Partial<AppConfig> => {
     // 调试信息：打印所有环境变量
     console.log('🌍 Environment variables:', env);
     console.log('🔗 VITE_API_BASE_URL:', env.VITE_API_BASE_URL);
-    console.log('🔌 VITE_YJS_WEBSOCKET_URL:', env.VITE_YJS_WEBSOCKET_URL);
     console.log('🏗️ import.meta.env.MODE:', env.MODE);
     console.log('🛠️ import.meta.env.DEV:', env.DEV);
     console.log('🚀 import.meta.env.PROD:', env.PROD);
@@ -86,11 +77,6 @@ const getConfigFromEnv = (): Partial<AppConfig> => {
   console.log('🔧 API config from env:', envConfig.api);
   console.log('🌐 Using API base URL:', apiBaseURL);
 
-  // WebSocket配置 - 总是设置，使用环境变量或默认值
-  envConfig.websocket = {
-    yjsUrl: env.VITE_YJS_WEBSOCKET_URL || defaultConfig.websocket.yjsUrl,
-  };
-  console.log('WebSocket config from env:', envConfig.websocket);
 
   // 应用配置
   if (env.VITE_APP_NAME || env.VITE_APP_VERSION || env.VITE_APP_DEFAULT_LANGUAGE) {
@@ -104,13 +90,11 @@ const getConfigFromEnv = (): Partial<AppConfig> => {
     // 功能配置
     if (env.VITE_ENABLE_REGISTRATION !== undefined ||
         env.VITE_ENABLE_ROOM_PASSWORD !== undefined ||
-        env.VITE_MAX_ROOM_MEMBERS ||
-        env.VITE_AUTO_SAVE_INTERVAL) {
+        env.VITE_MAX_ROOM_MEMBERS) {
       envConfig.features = {
         enableRegistration: env.VITE_ENABLE_REGISTRATION === 'true' || defaultConfig.features.enableRegistration,
         enableRoomPassword: env.VITE_ENABLE_ROOM_PASSWORD === 'true' || defaultConfig.features.enableRoomPassword,
         maxRoomMembers: parseInt(env.VITE_MAX_ROOM_MEMBERS || '10'),
-        autoSaveInterval: parseInt(env.VITE_AUTO_SAVE_INTERVAL || '3000'),
       };
     }
 
@@ -150,10 +134,6 @@ class ConfigLoader {
         api: {
           ...defaultConfig.api,
           ...envConfig?.api,
-        },
-        websocket: {
-          ...defaultConfig.websocket,
-          ...envConfig?.websocket,
         },
         app: {
           ...defaultConfig.app,

@@ -5,10 +5,13 @@ import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
+import { useRequestGuard } from '../hooks/useActionGuard';
+
 const { Title, Text } = Typography;
 
 const Login: React.FC = () => {
   const { login, loginLoading } = useAuth();
+  const { run } = useRequestGuard();
   const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const [form] = Form.useForm();
@@ -54,17 +57,18 @@ const Login: React.FC = () => {
     if (success) {
       navigate('/dashboard');
     }
+    return success;
   };
 
   return (
-    <div style={{
-      height: '100vh',
+    <div className="login-screen" style={{
+      minHeight: '100%', boxSizing: 'border-box',
       display: 'flex',
       justifyContent: 'center',
       alignItems: 'center',
       background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
     }}>
-      <Card
+      <Card className="login-card"
         style={{
           width: 400,
           boxShadow: '0 8px 32px rgba(0, 0, 0, 0.1)',
@@ -72,8 +76,8 @@ const Login: React.FC = () => {
         }}
       >
         <Space direction="vertical" size="large" style={{ width: '100%' }}>
-          <div style={{ textAlign: 'center', position: 'relative' }}>
-            <div style={{ position: 'absolute', top: 0, right: 0 }}>
+          <div className="login-heading" style={{ textAlign: 'center', position: 'relative' }}>
+            <div className="login-language" style={{ position: 'absolute', top: 0, right: 0 }}>
               <Dropdown
                 menu={{
                   items: [
@@ -104,7 +108,7 @@ const Login: React.FC = () => {
           <Form
             name="login"
             form={form}
-            onFinish={onLogin}
+            onFinish={values => run('login', () => onLogin(values))}
             autoComplete="off"
             layout="vertical"
           >

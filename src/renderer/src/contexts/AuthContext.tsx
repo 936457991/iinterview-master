@@ -67,22 +67,16 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     console.log('🔍 AuthProvider useEffect - checking for existing token...');
 
     try {
-      // 每次应用启动时清除登录状态，要求重新登录
-      console.log('🧹 Clearing login state on app startup...');
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-      
-      // 确保状态为空
-      setToken(null);
-      setUser(null);
-
-      console.log('🔓 AuthProvider initialization complete - login required');
-      setLoading(false);
-
-      // 设置全局的会话过期处理器
-      setSessionExpiredHandler(handleSessionExpired);
+      const savedToken = localStorage.getItem('token');
+      const savedUser = JSON.parse(localStorage.getItem('user') || 'null');
+      if (savedToken && savedUser?.id != null && typeof savedUser.username === 'string') {
+        setToken(savedToken);
+        setUser(savedUser);
+      }
     } catch (error) {
-      console.error('❌ Error in AuthProvider useEffect:', error);
+      console.warn('Could not restore the saved login', error);
+    } finally {
+      setSessionExpiredHandler(handleSessionExpired);
       setLoading(false);
     }
   }, []);

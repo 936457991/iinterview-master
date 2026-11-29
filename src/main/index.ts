@@ -1,15 +1,94 @@
-import { app, shell, BrowserWindow, BrowserView, ipcMain, globalShortcut, screen } from 'electron'
+import { app, shell, BaseWindow, type BrowserWindow, WebContentsView, ipcMain, globalShortcut, screen, systemPreferences } from 'electron'
+import { getScrollStatus, syncCoderPadScroll } from './coderpad-scroll'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
+import windowsIcon from '../../resources/icon.ico?asset&asarUnpack'
+
+// Keep the Chromium profile used by previous releases when changing the display name.
+const profile = app.commandLine.getSwitchValue('user-data-dir') || app.getPath('userData')
+app.setPath('userData', profile)
+app.setPath('sessionData', profile)
+app.setName('InterviewHelp')
 
 // 全局变量
-let mainWindow: BrowserWindow | null = null
-let externalEditorView: BrowserView | null = null
+type EditorWindow = BaseWindow & { webContents: Electron.WebContents }
+let mainWindow: EditorWindow | null = null
+let appView: WebContentsView | null = null
+let externalEditorView: WebContentsView | null = null
 let externalEditorUrl: string | null = null
 let externalEditorInsets = { top: 0, right: 0, bottom: 0, left: 0 }
 let externalEditorBoundsKeepAliveTimer: NodeJS.Timeout | null = null
 let isMouseThrough = false
+let mouseThroughShortcut: string | null = null
+let dockTransitionUntil = 0
+let macDockVisible = true
+let codeViewSelected = false
+
+let toolbox: WebContentsView | null = null
+
+function layoutToolbox(): void {
+  if (!toolbox || !mainWindow) return
+  const [width, height] = mainWindow.getContentSize()
+  const panelWidth = Math.min(252, width)
+  const y = externalEditorInsets.top
+  toolbox.setBounds({ x: width - panelWidth, y, width: panelWidth,
+    height: Math.max(0, Math.min(process.platform === 'darwin' ? 178 : 150, height - y)) })
+}
+
+function closeToolbox(): void {
+  if (!toolbox) return
+  const panel = toolbox
+  toolbox = null
+  mainWindow?.contentView.removeChildView(panel)
+  panel.webContents.close()
+  mainWindow?.webContents.send('toolbox:changed', false)
+}
+
+function closeOnEscape(event: Electron.Event, input: Electron.Input): void {
+  if (toolbox && input.type === 'keyDown' && input.key === 'Escape') {
+    event.preventDefault()
+    closeToolbox()
+    mainWindow?.webContents.focus()
+  }
+}
+
+async function openToolbox(): Promise<void> {
+  if (!mainWindow || !externalEditorView || isMouseThrough || toolbox) return
+  const panel = new WebContentsView({ webPreferences: {
+    preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: true
+  } })
+  toolbox = panel
+  panel.setVisible(false)
+  panel.setBorderRadius(10)
+  mainWindow.contentView.addChildView(panel)
+  layoutToolbox()
+  mainWindow.webContents.send('toolbox:changed', true)
+  panel.webContents.on('before-input-event', closeOnEscape)
+  panel.webContents.on('will-navigate', event => event.preventDefault())
+  panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  try {
+    if (is.dev && process.env.ELECTRON_RENDERER_URL) {
+      await panel.webContents.loadURL(new URL('#toolbox', process.env.ELECTRON_RENDERER_URL).href)
+    } else {
+      await panel.webContents.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'toolbox' })
+    }
+    if (toolbox === panel) {
+      panel.setVisible(true)
+      panel.webContents.focus()
+    }
+  } catch (error) {
+    if (toolbox === panel) {
+      closeToolbox()
+      console.warn('Unable to open toolbox', error)
+    }
+  }
+}
+
+function syncExternalScroll(): void {
+  syncCoderPadScroll(mainWindow, codeViewSelected ? externalEditorView : null, isMouseThrough)
+}
+
 const MOVE_STEP = 50
 const SIZE_STEP = 50
 function updateExternalEditorBounds(insets?: { top?: number; right?: number; bottom?: number; left?: number }) {
@@ -30,7 +109,8 @@ function updateExternalEditorBounds(insets?: { top?: number; right?: number; bot
     width: Math.max(0, contentWidth - safeLeft - safeRight),
     height: Math.max(0, contentHeight - safeTop - safeBottom)
   })
-  externalEditorView.setAutoResize({ width: true, height: true, horizontal: true, vertical: true })
+  layoutToolbox()
+  syncExternalScroll()
 }
 
 function resetWebContentsZoom(wc: Electron.WebContents | null | undefined) {
@@ -48,23 +128,122 @@ function resetWebContentsZoom(wc: Electron.WebContents | null | undefined) {
   } catch {}
 }
 
-function createWindow(): void {
-  if (process.platform === 'darwin' && app.dock) {
-    app.dock.setIcon(icon)
-  }
+function setMacDockVisibility(visible: boolean): void {
+  if (macDockVisible === visible) return
+  macDockVisible = visible
+  app.setActivationPolicy(visible ? 'regular' : 'accessory')
+  app.dock?.setIcon(icon)
+}
 
-  // Create the browser window.
-  mainWindow = new BrowserWindow({
+function syncAppIcon(win: EditorWindow): void {
+  const hidden = isMouseThrough || win.isContentProtected()
+  if (process.platform === 'darwin' && macDockVisible === hidden) {
+    const wasVisible = win.isVisible() && !win.isMinimized()
+    dockTransitionUntil = wasVisible ? Date.now() + 1500 : 0
+    setMacDockVisibility(!hidden)
+    if (wasVisible) win.showInactive()
+  } else if (process.platform === 'win32') {
+    win.setSkipTaskbar(hidden)
+  }
+}
+
+function getScreenShareWindow(event: Electron.IpcMainInvokeEvent): EditorWindow {
+  if (!mainWindow || (event.sender !== mainWindow.webContents && event.sender !== toolbox?.webContents) ||
+      event.senderFrame !== event.sender.mainFrame) {
+    throw new Error('Only the main application window can control screen sharing')
+  }
+  return mainWindow
+}
+
+// The renderer and external editor outlive the native window when macOS needs
+// a fresh shareable window. Their document, focus and session stay in memory.
+function attachWindow(view: WebContentsView, protectedContent: boolean, previous?: EditorWindow): EditorWindow {
+  const win = Object.assign(new BaseWindow({
     width: 900,
     height: 670,
-    show: true,
+    ...previous?.getNormalBounds(),
+    title: previous?.getTitle() ?? app.getName(),
+    show: false,
     autoHideMenuBar: true,
-    resizable: true,
-    movable: true,
-    minimizable: true,
-    maximizable: true,
-    alwaysOnTop: true,
-    ...(process.platform === 'linux' ? { icon } : {}),
+    ...(process.platform === 'darwin' || process.platform === 'win32' ? { titleBarStyle: 'hidden' as const } : {}),
+    ...(process.platform === 'win32' ? {
+      titleBarOverlay: { height: 32, color: '#eeedf0', symbolColor: '#37363b' }
+    } : {}),
+    alwaysOnTop: previous?.isAlwaysOnTop() ?? true,
+    ...(process.platform !== 'darwin' ? { icon: process.platform === 'win32' ? windowsIcon : icon } : {})
+  }), { webContents: view.webContents })
+  win.setContentProtection(protectedContent)
+  if (previous) {
+    win.setOpacity(previous.getOpacity())
+    win.setIgnoreMouseEvents(isMouseThrough)
+    syncCoderPadScroll(previous, null, false)
+  }
+  if (process.platform === 'win32') win.setAlwaysOnTop(true, 'screen-saver')
+  const focusedView = externalEditorView?.webContents.isFocused() ? externalEditorView : view
+  const wasFocused = previous?.isFocused() ?? true
+  const wasVisible = previous?.isVisible() ?? true
+  win.contentView.addChildView(view)
+  if (externalEditorView) win.contentView.addChildView(externalEditorView)
+  if (toolbox) win.contentView.addChildView(toolbox)
+  mainWindow = win
+
+  const layout = () => {
+    if (mainWindow !== win) return
+    const [width, height] = win.getContentSize()
+    view.setBounds({ x: 0, y: 0, width, height })
+    updateExternalEditorBounds()
+  }
+  win.on('resize', layout)
+  win.on('maximize', layout)
+  win.on('unmaximize', layout)
+  win.on('restore', layout)
+  win.on('focus', layout)
+  win.on('show', layout)
+  win.on('move', layout)
+  win.on('hide', () => {
+    if (mainWindow !== win) return
+    if (Date.now() < dockTransitionUntil && !win.isMinimized()) win.showInactive()
+    syncExternalScroll()
+  })
+  win.on('minimize', syncExternalScroll)
+  win.on('closed', () => {
+    if (mainWindow !== win) return
+    toolbox?.webContents.close()
+    toolbox = null
+    mainWindow = null
+    codeViewSelected = false
+    syncCoderPadScroll(null, null, false)
+    if (externalEditorBoundsKeepAliveTimer) clearInterval(externalEditorBoundsKeepAliveTimer)
+    externalEditorBoundsKeepAliveTimer = null
+    externalEditorView?.webContents.close()
+    externalEditorView = null
+    externalEditorUrl = null
+    appView = null
+    view.webContents.close()
+    dockTransitionUntil = 0
+    if (process.platform === 'darwin') setMacDockVisibility(true)
+    isMouseThrough = false
+  })
+  layout()
+  syncAppIcon(win)
+  if (previous?.isMaximized()) win.maximize()
+  if (previous?.isFullScreen()) win.setFullScreen(true)
+  if (wasVisible) {
+    if (wasFocused) {
+      win.show()
+      focusedView.webContents.focus()
+    } else {
+      win.showInactive()
+    }
+  }
+  if (previous?.isMinimized()) win.minimize()
+  previous?.destroy()
+  return win
+}
+
+function createWindow(): void {
+  if (process.platform === 'darwin') app.dock?.setIcon(icon)
+  appView = new WebContentsView({
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
@@ -73,61 +252,73 @@ function createWindow(): void {
       contextIsolation: true
     }
   })
+  const win = attachWindow(appView, true)
+  // This toolkit helper uses webContents for its keyboard shortcuts.
+  optimizer.watchWindowShortcuts(win as BrowserWindow)
+  win.webContents.on('before-input-event', closeOnEscape)
+  win.webContents.on('page-title-updated', (_event, title) => mainWindow?.setTitle(title))
 
-  mainWindow.setContentProtection(true)
-
-  // Windows 平台特殊处理：确保窗口真正置顶
-  // 需要在窗口创建后再次调用 setAlwaysOnTop，并使用 'screen-saver' 级别
-  if (process.platform === 'win32') {
-    // 使用 screen-saver 级别确保在 Windows 上真正置顶
-    mainWindow.setAlwaysOnTop(true, 'screen-saver')
-    console.log('🪟 Windows 平台：窗口置顶已启用（screen-saver 级别）')
-  }
-
-  mainWindow.webContents.setWindowOpenHandler((details) => {
+  win.webContents.setWindowOpenHandler((details) => {
     shell.openExternal(details.url)
     return { action: 'deny' }
   })
-
-  // 窗口大小变化时同步 BrowserView 尺寸
-  mainWindow.on('resize', () => updateExternalEditorBounds())
-  mainWindow.on('maximize', () => updateExternalEditorBounds())
-  mainWindow.on('unmaximize', () => updateExternalEditorBounds())
-  // 某些情况下（失焦/重新显示/移动窗口）BrowserView 可能出现 bounds 漂移，导致覆盖顶部工具条
-  mainWindow.on('focus', () => updateExternalEditorBounds())
-  mainWindow.on('show', () => updateExternalEditorBounds())
-  mainWindow.on('restore', () => updateExternalEditorBounds())
-  mainWindow.on('move', () => updateExternalEditorBounds())
 
   // 🔍 强制重置 UI 缩放（解决“整个 UI 被放大且重启仍不生效”——Chromium 会持久化 zoomLevel）
   const resetUiZoom = () => {
     if (!mainWindow) return
     try {
-      resetWebContentsZoom(mainWindow.webContents)
+      resetWebContentsZoom(win.webContents)
       console.log('🔎 UI zoom reset to 100% and locked')
     } catch (e) {
       console.warn('🔎 Failed to reset/lock UI zoom:', e)
     }
   }
 
-  mainWindow.webContents.on('did-finish-load', resetUiZoom)
-  mainWindow.webContents.on('did-navigate', resetUiZoom)
-  mainWindow.webContents.on('did-navigate-in-page', resetUiZoom)
-  mainWindow.webContents.on('zoom-changed', () => resetUiZoom())
+  win.webContents.on('did-finish-load', resetUiZoom)
+  win.webContents.on('did-navigate', resetUiZoom)
+  win.webContents.on('did-navigate-in-page', resetUiZoom)
+  win.webContents.on('zoom-changed', () => resetUiZoom())
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-    mainWindow.webContents.openDevTools({mode:'detach'})
+    win.webContents.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    win.webContents.openDevTools({mode:'detach'})
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-        // mainWindow.webContents.openDevTools({mode:'detach'})
+    win.webContents.loadFile(join(__dirname, '../renderer/index.html'))
+        // win.webContents.openDevTools({mode:'detach'})
 
   }
 
   // 注册快捷键
+  registerMouseThroughShortcut()
   registerGlobalShortcuts()
+}
+
+function toggleMouseThrough(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  const enabled = !isMouseThrough
+  if (enabled) {
+    closeToolbox()
+    // Chromium must dismiss native title bubbles even when the pointer stays still.
+    mainWindow.webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 })
+    externalEditorView?.webContents.sendInputEvent({ type: 'mouseLeave', x: -1, y: -1 })
+  }
+  mainWindow.setIgnoreMouseEvents(enabled)
+  isMouseThrough = enabled
+  syncAppIcon(mainWindow)
+  syncExternalScroll()
+  mainWindow.webContents.send('mouse-through-mode-changed', enabled)
+}
+
+function registerMouseThroughShortcut(): void {
+  const shortcuts = process.platform === 'win32'
+    ? ['Control+Alt+X', 'Control+Alt+Shift+X']
+    : ['CommandOrControl+Alt+X']
+  mouseThroughShortcut = shortcuts.find(key => globalShortcut.register(key, toggleMouseThrough)) ?? null
+  if (mouseThroughShortcut !== shortcuts[0]) {
+    console.warn('Click-through hotkey registration failed for', shortcuts[0], 'active:', mouseThroughShortcut)
+  }
 }
 
 // 注册全局快捷键
@@ -143,6 +334,7 @@ function registerGlobalShortcuts(): void {
     globalShortcut.register('CommandOrControl+B', () => {
       if (mainWindow) {
         if (mainWindow.isVisible()) {
+          dockTransitionUntil = 0
           mainWindow.hide()
         } else {
           mainWindow.show()
@@ -249,32 +441,6 @@ function registerGlobalShortcuts(): void {
       }
     })
 
-    // Cmd + Option + X: 切换鼠标穿透模式
-    globalShortcut.register('CommandOrControl+Alt+X', () => {
-      if (mainWindow) {
-        isMouseThrough = !isMouseThrough
-        mainWindow.setIgnoreMouseEvents(isMouseThrough)
-        
-        if (isMouseThrough) {
-          // 开启穿透时：设置为最顶层并稍微透明作为视觉提示
-          console.log('🔓 鼠标穿透模式: 开启 (窗口保持最顶层)')
-          console.log('💡 提示: 可使用键盘滚动快捷键控制Monaco编辑器:')
-          console.log('   - Ctrl/Cmd + Shift + 方向键: Monaco编辑器基础滚动')
-          console.log('   - Ctrl/Cmd + Alt + Shift + 方向键: Monaco编辑器快速滚动')
-          console.log('   - Ctrl/Cmd + Shift + Home/End: 滚动到顶部/底部')
-          
-          // 通知渲染进程显示穿透模式指示器
-          mainWindow.webContents.send('mouse-through-mode-changed', true)
-        } else {
-          // 关闭穿透时：取消最顶层并恢复完全不透明
-          console.log('🔒 鼠标穿透模式: 关闭')
-          
-          // 通知渲染进程隐藏穿透模式指示器
-          mainWindow.webContents.send('mouse-through-mode-changed', false)
-        }
-      }
-    })
-
     // Cmd + Option + T: 切换窗口置顶状态
     globalShortcut.register('CommandOrControl+Alt+T', () => {
       if (mainWindow) {
@@ -315,252 +481,87 @@ function registerGlobalShortcuts(): void {
       `)
     }
 
-    // Cmd/Ctrl + Shift + ↑: Monaco编辑器向上滚动
-    globalShortcut.register('CommandOrControl+Shift+Up', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(0, -SCROLL_AMOUNT)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollTop(Math.max(0, window.monacoEditorInstance.getScrollTop() - ${SCROLL_AMOUNT})) :
-              window.scrollBy(0, -${SCROLL_AMOUNT})
-          `)
-        }
+    for (const [prefix, distance] of [
+      ['CommandOrControl+Shift', SCROLL_AMOUNT],
+      ['CommandOrControl+Alt+Shift', FAST_SCROLL_AMOUNT]
+    ] as const) {
+      for (const [key, x, y] of [
+        ['Up', 0, -distance], ['Down', 0, distance], ['Left', -distance, 0], ['Right', distance, 0]
+      ] as const) {
+        globalShortcut.register(`${prefix}+${key}`, () => wheelScrollActive(x, y))
       }
-    })
-
-    // Cmd/Ctrl + Shift + ↓: Monaco编辑器向下滚动
-    globalShortcut.register('CommandOrControl+Shift+Down', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(0, SCROLL_AMOUNT)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollTop(window.monacoEditorInstance.getScrollTop() + ${SCROLL_AMOUNT}) :
-              window.scrollBy(0, ${SCROLL_AMOUNT})
-          `)
-        }
-      }
-    })
-
-    // Cmd/Ctrl + Shift + ←: Monaco编辑器向左滚动
-    globalShortcut.register('CommandOrControl+Shift+Left', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(-SCROLL_AMOUNT, 0)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollLeft(Math.max(0, window.monacoEditorInstance.getScrollLeft() - ${SCROLL_AMOUNT})) :
-              window.scrollBy(-${SCROLL_AMOUNT}, 0)
-          `)
-        }
-      }
-    })
-
-    // Cmd/Ctrl + Shift + →: Monaco编辑器向右滚动
-    globalShortcut.register('CommandOrControl+Shift+Right', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(SCROLL_AMOUNT, 0)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollLeft(window.monacoEditorInstance.getScrollLeft() + ${SCROLL_AMOUNT}) :
-              window.scrollBy(${SCROLL_AMOUNT}, 0)
-          `)
-        }
-      }
-    })
-
-    // 快速滚动快捷键
-    // Cmd/Ctrl + Alt + Shift + ↑: 快速向上滚动
-    globalShortcut.register('CommandOrControl+Alt+Shift+Up', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(0, -FAST_SCROLL_AMOUNT)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollTop(Math.max(0, window.monacoEditorInstance.getScrollTop() - ${FAST_SCROLL_AMOUNT})) :
-              window.scrollBy(0, -${FAST_SCROLL_AMOUNT})
-          `)
-        }
-      }
-    })
-
-    // Cmd/Ctrl + Alt + Shift + ↓: 快速向下滚动
-    globalShortcut.register('CommandOrControl+Alt+Shift+Down', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(0, FAST_SCROLL_AMOUNT)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollTop(window.monacoEditorInstance.getScrollTop() + ${FAST_SCROLL_AMOUNT}) :
-              window.scrollBy(0, ${FAST_SCROLL_AMOUNT})
-          `)
-        }
-      }
-    })
-
-    // Cmd/Ctrl + Alt + Shift + ←: 快速向左滚动
-    globalShortcut.register('CommandOrControl+Alt+Shift+Left', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(-FAST_SCROLL_AMOUNT, 0)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollLeft(Math.max(0, window.monacoEditorInstance.getScrollLeft() - ${FAST_SCROLL_AMOUNT})) :
-              window.scrollBy(-${FAST_SCROLL_AMOUNT}, 0)
-          `)
-        }
-      }
-    })
-
-    // Cmd/Ctrl + Alt + Shift + →: 快速向右滚动
-    globalShortcut.register('CommandOrControl+Alt+Shift+Right', () => {
-      if (mainWindow) {
-        if (externalEditorView) {
-          wheelScrollActive(FAST_SCROLL_AMOUNT, 0)
-        } else {
-          executeInActiveWebContents(`
-            window.monacoEditorInstance ? 
-              window.monacoEditorInstance.setScrollLeft(window.monacoEditorInstance.getScrollLeft() + ${FAST_SCROLL_AMOUNT}) :
-              window.scrollBy(${FAST_SCROLL_AMOUNT}, 0)
-          `)
-        }
-      }
-    })
-
-    // 页面跳转快捷键
-    // Cmd/Ctrl + Shift + Home: 滚动到顶部
-    globalShortcut.register('CommandOrControl+Shift+Home', () => {
-      if (mainWindow) {
-        executeInActiveWebContents(`
-          window.monacoEditorInstance ? 
-            window.monacoEditorInstance.setScrollTop(0) :
-            window.scrollTo(0, 0)
-        `)
-      }
-    })
-
-    // Cmd/Ctrl + Shift + End: 滚动到底部
-    globalShortcut.register('CommandOrControl+Shift+End', () => {
-      if (mainWindow) {
-        executeInActiveWebContents(`
-          window.monacoEditorInstance ? 
-            window.monacoEditorInstance.setScrollTop(window.monacoEditorInstance.getScrollHeight()) :
-            window.scrollTo(0, document.body.scrollHeight)
-        `)
-      }
-    })
-
-    // Cmd/Ctrl + Shift + PageUp: 向上滚动一页
-    globalShortcut.register('CommandOrControl+Shift+PageUp', () => {
-      if (mainWindow) {
-        executeInActiveWebContents(`
-          window.monacoEditorInstance ? 
-            window.monacoEditorInstance.setScrollTop(Math.max(0, window.monacoEditorInstance.getScrollTop() - window.monacoEditorInstance.getLayoutInfo().height * 0.8)) :
-            window.scrollBy(0, -window.innerHeight * 0.8)
-        `)
-      }
-    })
-
-    // Cmd/Ctrl + Shift + PageDown: 向下滚动一页
-    globalShortcut.register('CommandOrControl+Shift+PageDown', () => {
-      if (mainWindow) {
-        executeInActiveWebContents(`
-          window.monacoEditorInstance ? 
-            window.monacoEditorInstance.setScrollTop(window.monacoEditorInstance.getScrollTop() + window.monacoEditorInstance.getLayoutInfo().height * 0.8) :
-            window.scrollBy(0, window.innerHeight * 0.8)
-        `)
-      }
-    })
-
-    // Cmd/Ctrl + Shift + ": 触发同步内容（全局快捷键）
-    globalShortcut.register('CommandOrControl+Shift+\'', () => {
-      if (mainWindow) {
-        console.log('🎹 全局快捷键 Cmd+Shift+" 被触发，发送同步请求到渲染进程')
-        mainWindow.webContents.send('trigger-sync-content')
-      }
-    })
-
-    // Cmd/Ctrl + =: 增大字体
-    globalShortcut.register('CommandOrControl+=', () => {
-      if (mainWindow) {
-        console.log('📝 增大字体')
-        mainWindow.webContents.send('increase-font-size')
-      }
-    })
-
-    // Cmd/Ctrl + -: 减小字体
-    globalShortcut.register('CommandOrControl+-', () => {
-      if (mainWindow) {
-        console.log('📝 减小字体')
-        mainWindow.webContents.send('decrease-font-size')
-      }
-    })
-
-    // Cmd/Ctrl + 0: 重置字体大小
-    globalShortcut.register('CommandOrControl+0', () => {
-      if (mainWindow) {
-        console.log('📝 重置字体大小')
-        mainWindow.webContents.send('reset-font-size')
-      }
-    })
-
-    console.log('全局快捷键注册成功')
-    console.log('⌨️ Monaco编辑器键盘滚动快捷键（主进程）:')
-    console.log('  基础滚动: Ctrl/Cmd + Shift + 方向键 (50px)')
-    console.log('  快速滚动: Ctrl/Cmd + Alt + Shift + 方向键 (200px)')
-    console.log('  页面跳转: Ctrl/Cmd + Shift + Home/End/PageUp/PageDown')
-    console.log('  💡 优先控制Monaco编辑器，无编辑器时回退到窗口滚动')
-    console.log('📝 字体大小调整: Ctrl/Cmd + +/- (增大/减小), Ctrl/Cmd + 0 (重置)')
+    }
+    for (const [key, scroll] of Object.entries({
+      Home: 'window.scrollTo(0, 0)',
+      End: 'window.scrollTo(0, document.body.scrollHeight)',
+      PageUp: 'window.scrollBy(0, -window.innerHeight * 0.8)',
+      PageDown: 'window.scrollBy(0, window.innerHeight * 0.8)'
+    })) {
+      globalShortcut.register(`CommandOrControl+Shift+${key}`, () => executeInActiveWebContents(scroll))
+    }
   } catch (error) {
     console.error('注册快捷键失败:', error)
   }
 }
 
-// Allow multiple instances for testing
-app.requestSingleInstanceLock = () => true;
+// Windows assigns each system-wide hotkey to a single process.
+const primaryInstance = process.platform !== 'win32' || app.requestSingleInstanceLock()
+if (!primaryInstance) app.quit()
+if (process.platform === 'win32' && primaryInstance) {
+  app.on('second-instance', () => {
+    if (!mainWindow) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    if (isMouseThrough) mainWindow.showInactive()
+    else {
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+}
 
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
 // Some APIs can only be used after this event occurs.
 app.whenReady().then(() => {
+  if (!primaryInstance) return
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.electron')
-
-  // Default open or close DevTools by F12 in development
-  // and ignore CommandOrControl + R in production.
-  // see https://github.com/alex8088/electron-toolkit/tree/master/packages/utils
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
-  })
+  electronApp.setAppUserModelId('com.ProgramHelp.app')
 
   // IPC handlers
+  ipcMain.handle('toolbox:toggle', event => {
+    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame) return
+    if (toolbox) return closeToolbox()
+    else return openToolbox()
+  })
+  ipcMain.handle('toolbox:close', event => {
+    if (event.sender === toolbox?.webContents) {
+      closeToolbox()
+      mainWindow?.webContents.focus()
+    }
+  })
   ipcMain.on('ping', () => console.log('pong'))
   
   // 外部编辑器（共享代码链接）嵌入：主进程创建 BrowserView 加载 URL，避免 iframe 被 X-Frame-Options/CSP 阻止
-  ipcMain.handle('external-editor:set', async (_event, payload: { url: string; topOffset?: number; top?: number; right?: number; bottom?: number; left?: number }) => {
+  ipcMain.handle('external-editor:set', async (_event, payload: { url: string; viewMode?: string; topOffset?: number; top?: number; right?: number; bottom?: number; left?: number }) => {
     if (!mainWindow) return false
     const url = payload?.url
     if (!url || typeof url !== 'string') return false
 
+    codeViewSelected = payload.viewMode === 'code'
     // 只要 URL 不变，就不要重建 BrowserView（避免“工具箱/参数变化导致页面刷新”）
     if (!externalEditorView) {
-      externalEditorView = new BrowserView({
+      externalEditorView = new WebContentsView({
         webPreferences: {
           nodeIntegration: false,
           contextIsolation: true,
           sandbox: true
         } as any
       })
-      mainWindow.setBrowserView(externalEditorView)
+      mainWindow.contentView.addChildView(externalEditorView)
+      externalEditorView.webContents.on('before-input-event', closeOnEscape)
+      externalEditorView.webContents.on('did-start-loading', () => syncCoderPadScroll(mainWindow, null, false))
+      externalEditorView.webContents.on('did-stop-loading', syncExternalScroll)
+      externalEditorView.webContents.on('render-process-gone', () => syncCoderPadScroll(mainWindow, null, false))
     }
 
     // 兼容旧字段 topOffset，同时支持四边 insets
@@ -594,18 +595,28 @@ app.whenReady().then(() => {
     externalEditorView.webContents.on('zoom-changed', () => resetWebContentsZoom(externalEditorView?.webContents))
 
     if (externalEditorUrl !== url) {
+      closeToolbox()
       externalEditorUrl = url
       await externalEditorView.webContents.loadURL(url)
     }
     return true
   })
 
+  ipcMain.handle('external-editor:toolbar-height', (event, { url, top }: { url: string; top: number }) => {
+    if (event.sender !== mainWindow?.webContents || url !== externalEditorUrl || !Number.isFinite(top)) return
+    externalEditorInsets.top = Math.max(0, Math.ceil(top))
+    updateExternalEditorBounds()
+  })
+
   ipcMain.handle('external-editor:clear', async () => {
+    closeToolbox()
+    codeViewSelected = false
+    syncExternalScroll()
     if (!mainWindow) return true
     try {
       if (externalEditorView) {
-        mainWindow.setBrowserView(null)
-        try { (externalEditorView.webContents as any).destroy?.() } catch {}
+        mainWindow.contentView.removeChildView(externalEditorView)
+        externalEditorView.webContents.close()
         externalEditorView = null
       }
     } catch {}
@@ -618,12 +629,36 @@ app.whenReady().then(() => {
     return true
   })
   
+  ipcMain.handle('get-coderpad-scroll-status', getScrollStatus)
+  ipcMain.handle('open-coderpad-scroll-settings', async (event) => {
+    if (process.platform !== 'darwin' || (event.sender !== mainWindow?.webContents && event.sender !== toolbox?.webContents)) return
+    if (getScrollStatus() === 'permission') systemPreferences.isTrustedAccessibilityClient(true)
+    await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
+  })
+
   // 获取当前穿透模式状态
+  ipcMain.handle('get-mouse-through-shortcut', () => mouseThroughShortcut)
   ipcMain.handle('get-mouse-through-mode', () => {
     console.log('📡 主进程：获取穿透模式状态请求，当前状态:', isMouseThrough)
     return isMouseThrough
   })
   
+  ipcMain.handle('screen-share:get-visible', event => !getScreenShareWindow(event).isContentProtected())
+  ipcMain.handle('screen-share:set-visible', (event, visible: boolean) => {
+    const win = getScreenShareWindow(event)
+    if (typeof visible !== 'boolean') throw new TypeError('Expected a boolean')
+    if (visible === !win.isContentProtected()) return visible
+    // AppKit can leave sharingType stuck at .none after attempting to clear it.
+    // Move the live views to a fresh, shareable NSWindow in that direction only.
+    const active = process.platform === 'darwin' && visible && appView
+      ? attachWindow(appView, false, win)
+      : win
+    if (active === win) active.setContentProtection(!visible)
+    if (active.isContentProtected() === visible) throw new Error('Unable to change window capture protection')
+    if (active === win) syncAppIcon(active)
+    return visible
+  })
+
   // 透明度相关 IPC 处理器
   ipcMain.handle('get-opacity', () => {
     if (mainWindow) {
@@ -649,7 +684,7 @@ app.whenReady().then(() => {
   app.on('activate', function () {
     // On macOS it's common to re-create a window in the app when the
     // dock icon is clicked and there are no other windows open.
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    if (!mainWindow) createWindow()
   })
 })
 
@@ -667,6 +702,8 @@ app.on('window-all-closed', () => {
 
 // 应用退出前清理快捷键
 app.on('before-quit', () => {
+  codeViewSelected = false
+  syncExternalScroll()
   globalShortcut.unregisterAll()
 })
 

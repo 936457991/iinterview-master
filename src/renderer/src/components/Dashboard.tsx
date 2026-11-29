@@ -12,10 +12,8 @@ import {
   Form,
   Input,
   DatePicker,
-  Select,
   message,
   Dropdown,
-  Tooltip,
 } from 'antd';
 import {
   PlusOutlined,
@@ -30,18 +28,19 @@ import {
   GlobalOutlined,
   StopOutlined,
   ExclamationCircleOutlined,
-  CopyOutlined,
 } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
 import { useNavigate } from 'react-router-dom';
 import { roomsAPI } from '../services/api';
-import socketService from '../services/socket';
+import { watchRoomUpdates } from '../services/socket';
 import { useTranslation } from 'react-i18next';
+import { AppTooltip as Tooltip, MouseThroughContext } from './AppTooltip';
+import { useRequestGuard } from '../hooks/useActionGuard';
 import dayjs from 'dayjs';
+import { RoomCopyButton } from './RoomCopyButton';
 
 const { Header, Content } = Layout;
 const { Title, Text } = Typography;
-const { Option } = Select;
 
 // 以 Electron 桌面端的显示为准：Web 端也限制内容最大宽度，避免大屏下布局“变形”
 const DASHBOARD_MAX_WIDTH = 1200;
@@ -53,7 +52,6 @@ interface Room {
   roomCode: string;
   password?: string;
   status: 'normal' | 'ended';
-  language: string;
   coderpadUrl?: string;
   coderpadExpiresAt?: string;
   systemDesignUrl?: string;
@@ -76,7 +74,6 @@ const isExpired = (expiresAt?: string) => {
   return Number.isFinite(t) && t > 0 && t <= Date.now();
 };
 
-const getDefaultRoomName = () => `面试 ${Math.floor(Math.random() * 100) + 1}`;
 const DEFAULT_ROOM_PASSWORD = '123456';
 
 const Dashboard: React.FC = () => {
@@ -92,6 +89,12 @@ const Dashboard: React.FC = () => {
   const [form] = Form.useForm();
   const [editForm] = Form.useForm();
   const { t, i18n } = useTranslation();
+
+  const { run, pending } = useRequestGuard();
+  const suppressHints = React.useContext(MouseThroughContext);
+  const getDefaultRoomName = () => t('room.defaultName', { number: Math.floor(Math.random() * 100) + 1 });
+
+  const english = i18n.resolvedLanguage?.startsWith('en');
 
   const hasValidUrl = (url?: string) => {
     if (!url) return false;
@@ -125,7 +128,7 @@ const Dashboard: React.FC = () => {
     return match?.[1]?.trim() || '';
   };
 
-  const copyRoomSetupInfo = async (room: Room) => {
+  const formatRoomSetupInfo = (room: Room) => {
     const lines = [
       `${t('auth.username') || '用户名'}: ${getRoomCreatorUsername(room)}`,
       `${t('auth.password') || '密码'}: ${DEFAULT_ROOM_PASSWORD}`,
@@ -137,12 +140,7 @@ const Dashboard: React.FC = () => {
     if (room.coderpadUrl) lines.push(`Code URL: ${room.coderpadUrl}`);
     if (room.systemDesignUrl) lines.push(`${t('room.systemDesignUrlLabel') || '系统设计 URL'}: ${room.systemDesignUrl}`);
 
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
-      message.success(t('room.setupInfoCopied') || '会议信息已复制');
-    } catch {
-      message.error(t('room.setupInfoCopyFailed') || '复制会议信息失败');
-    }
+    return lines.join('\n');
   };
 
   const openCreateRoomModal = () => {
@@ -154,8 +152,7 @@ const Dashboard: React.FC = () => {
     loadRooms();
 
     // 连接Socket并监听房间更新
-    socketService.connect();
-    socketService.onRoomUpdated((data) => {
+    return watchRoomUpdates((data) => {
       // 更新房间列表中对应房间的在线人数
       setRooms(prevRooms =>
         prevRooms.map(room =>
@@ -167,9 +164,6 @@ const Dashboard: React.FC = () => {
 
     });
 
-    return () => {
-      socketService.off('room-updated');
-    };
   }, []);
 
   const loadRooms = async () => {
@@ -177,8 +171,10 @@ const Dashboard: React.FC = () => {
       setLoading(true);
       const response = await roomsAPI.getMyRooms();
       setRooms(response.data);
+      return true;
     } catch (error) {
       message.error(t('dashboard.loadRoomsFailed'));
+      return false;
     } finally {
       setLoading(false);
     }
@@ -201,7 +197,6 @@ const Dashboard: React.FC = () => {
         const picked = payload.coderpadExpiresAt;
         payload.coderpadExpiresAt = picked ? dayjs(picked).endOf('day').toISOString() : dayjs().add(2, 'day').endOf('day').toISOString();
         // 外部链接房间不需要语言选项
-        delete payload.language;
       }
 
       if (!payload.systemDesignUrl) {
@@ -211,7 +206,9 @@ const Dashboard: React.FC = () => {
       const createdRoomsResponse = await roomsAPI.getMyRooms('created');
       const previousCreatedRooms: Room[] = createdRoomsResponse.data || [];
       if (previousCreatedRooms.length > 0) {
-        await Promise.all(previousCreatedRooms.map(room => roomsAPI.deleteRoom(room.id)));
+        const deletions = await Promise.allSettled(previousCreatedRooms.map(room => roomsAPI.deleteRoom(room.id)));
+        const failed = deletions.find(result => result.status === 'rejected');
+        if (failed?.status === 'rejected') throw failed.reason;
       }
 
       await roomsAPI.createRoom(payload);
@@ -219,11 +216,13 @@ const Dashboard: React.FC = () => {
       setCreateModalVisible(false);
       form.resetFields();
       refreshCurrentTab();
+      return true;
     } catch (error: any) {
       const serverMessage = error?.response?.data?.message;
       const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
       message.error(displayMessage || error?.message || t('dashboard.createRoomFailed'));
       console.error('Create room error:', error);
+      return false;
     }
   };
 
@@ -232,7 +231,6 @@ const Dashboard: React.FC = () => {
     editForm.setFieldsValue({
       name: room.name,
       description: room.description,
-      language: room.coderpadUrl ? undefined : room.language,
       coderpadUrl: room.coderpadUrl || '',
       coderpadExpiresAt: room.coderpadUrl ? (room.coderpadExpiresAt ? dayjs(room.coderpadExpiresAt) : dayjs().add(2, 'day')) : undefined,
       systemDesignUrl: room.systemDesignUrl || '',
@@ -241,7 +239,7 @@ const Dashboard: React.FC = () => {
   };
 
   const handleUpdateRoom = async (values: any) => {
-    if (!editingRoom) return;
+    if (!editingRoom) return false;
     try {
       const url = (values?.coderpadUrl || '').trim();
       const systemDesignUrl = (values?.systemDesignUrl || '').trim();
@@ -258,7 +256,6 @@ const Dashboard: React.FC = () => {
         const picked = payload.coderpadExpiresAt;
         payload.coderpadExpiresAt = picked ? dayjs(picked).endOf('day').toISOString() : dayjs().add(2, 'day').endOf('day').toISOString();
         // 外部链接房间不需要语言选项
-        delete payload.language;
       }
 
       // 清空系统设计链接时也必须显式传 null
@@ -272,11 +269,13 @@ const Dashboard: React.FC = () => {
       setEditingRoom(null);
       editForm.resetFields();
       refreshCurrentTab();
+      return true;
     } catch (error: any) {
       const serverMessage = error?.response?.data?.message;
       const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
       message.error(displayMessage || error?.message || t('common.error'));
       console.error('Update room error:', error);
+      return false;
     }
   };
 
@@ -315,6 +314,7 @@ const Dashboard: React.FC = () => {
       message.success(t('dashboard.joinRoomSuccess'));
       // Then navigate to the room
       navigate(`/room/${roomId}`);
+      return true;
     } catch (error: any) {
       const serverMessage = error?.response?.data?.message;
       const displayMessage = Array.isArray(serverMessage) ? serverMessage.join('\n') : serverMessage;
@@ -322,6 +322,7 @@ const Dashboard: React.FC = () => {
       if (error.response?.status === 403 && error.response?.data?.message?.includes('already a member')) {
         // User is already a member, just navigate
         navigate(`/room/${roomId}`);
+        return true;
       } else if (error.response?.status === 403 && `${serverMessage}`.toLowerCase().includes('expired')) {
         message.error(t('room.codeLinkExpired') || displayMessage || t('dashboard.joinRoomFailed'));
       } else if (error.response?.status === 404) {
@@ -333,6 +334,7 @@ const Dashboard: React.FC = () => {
         message.error(displayMessage || t('dashboard.joinRoomFailed'));
         console.error('Join room error:', error);
       }
+      return false;
     }
   };
 
@@ -375,9 +377,7 @@ const Dashboard: React.FC = () => {
   // };
 
 
-  const refreshCurrentTab = () => {
-    loadRooms();
-  };
+  const refreshCurrentTab = () => loadRooms();
 
   const handleDeleteRoom = async (roomId: string, roomName: string) => {
     try {
@@ -421,12 +421,14 @@ const Dashboard: React.FC = () => {
           }
         },
       });
+      return true;
     } catch (error: any) {
       if (error.response?.data?.message) {
         message.error(error.response.data.message);
       } else {
         message.error(t('dashboard.loadRoomsFailed'));
       }
+      return false;
     }
   };
 
@@ -463,7 +465,7 @@ const Dashboard: React.FC = () => {
   ];
 
   return (
-    <Layout style={{ minHeight: '100vh' }}>
+    <Layout className="dashboard" style={{ height: '100%' }}>
       <Header style={{
         background: '#fff',
         padding: '0 24px',
@@ -513,19 +515,18 @@ const Dashboard: React.FC = () => {
 
       <Content style={{
         padding: '24px',
-        // Web 端用 dvh 更贴近桌面应用的稳定高度；旧浏览器会忽略 dvh，继续用 vh
-        height: 'calc(100dvh - 64px)',
-        minHeight: 'calc(100vh - 64px)',
+        minHeight: 0,
         overflow: 'auto'
       }}>
         <div style={{ maxWidth: DASHBOARD_MAX_WIDTH, margin: '0 auto' }}>
-          <div style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div className="dashboard-actions" style={{ marginBottom: 16, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <Title level={2} style={{ margin: 0 }}>{t('dashboard.title')}</Title>
             <Space>
               <Button
                 icon={<ReloadOutlined />}
-                onClick={refreshCurrentTab}
-                title={t('common.refresh')}
+                data-request-action loading={pending.has('refresh')}
+                onClick={() => run('refresh', refreshCurrentTab)}
+                title={suppressHints ? undefined : t('common.refresh')}
                 size="small"
               >
                 {t('common.refresh')}
@@ -542,7 +543,7 @@ const Dashboard: React.FC = () => {
           </div>
 
           <List
-                    grid={{ gutter: 16, xs: 1, sm: 2, md: 3, lg: 3, xl: 4, xxl: 4 }}
+                    grid={{ gutter: 16, xs: 1, sm: 2, md: english ? 2 : 3, lg: 3, xl: english ? 3 : 4, xxl: english ? 3 : 4 }}
                     dataSource={rooms}
                     loading={loading}
                     renderItem={(room) => {
@@ -552,7 +553,7 @@ const Dashboard: React.FC = () => {
 
                       return (
                         <List.Item>
-                          <Card
+                          <Card className="room-card"
                             hoverable
                             style={{
                               height: '200px',
@@ -579,28 +580,24 @@ const Dashboard: React.FC = () => {
                                 <Button
                                   type="primary"
                                   icon={<CodeOutlined />}
-                                  onClick={() => handleJoinRoom(room.id)}
+                                  data-request-action loading={pending.has(`join:${room.id}`)}
+                                  onClick={() => run(`join:${room.id}`, () => handleJoinRoom(room.id))}
                                   size="small"
                                   disabled={room.status === 'ended'}
                                 >
                                   {t('common.enter')}
                                 </Button>
                               </Tooltip>,
-                              <Tooltip title={t('room.copySetupInfoHint') || '复制用户名、会议号、会议链接、Code URL 和系统设计 URL'}>
-                                <Button
-                                  icon={<CopyOutlined />}
-                                  onClick={() => copyRoomSetupInfo(room)}
-                                  size="small"
-                                  aria-label={t('room.copySetupInfo') || '一键复制'}
-                                />
-                              </Tooltip>,
+                              <RoomCopyButton key={room.id} text={formatRoomSetupInfo(room)}
+                                label={t('room.copySetupInfo')} hint={t('room.copySetupInfoHint')}
+                                success={t('room.setupInfoCopied')} failure={t('room.setupInfoCopyFailed')} />,
                               (isCreator || user?.role === 'admin') ? (
-                                <Tooltip title="编辑&查看">
+                                <Tooltip title={t('room.viewEdit')}>
                                   <Button
                                     icon={<EyeOutlined />}
                                     onClick={() => handleOpenEditRoom(room)}
                                     size="small"
-                                    aria-label="编辑&查看"
+                                    aria-label={t('room.viewEdit')}
                                   />
                                 </Tooltip>
                               ) : null,
@@ -609,7 +606,8 @@ const Dashboard: React.FC = () => {
                                   <Button
                                     danger
                                     icon={<DeleteOutlined />}
-                                    onClick={() => handleDeleteRoom(room.id, room.name)}
+                                    data-request-action loading={pending.has(`delete:${room.id}`)}
+                                    onClick={() => run(`delete:${room.id}`, () => handleDeleteRoom(room.id, room.name))}
                                     size="small"
                                     aria-label={t('common.delete')}
                                   />
@@ -639,7 +637,7 @@ const Dashboard: React.FC = () => {
                                 </div>
                                 <div style={{ flex: 1, minWidth: 0 }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '3px' }}>
-                                    <Text strong style={{
+                                    <Text className="room-name" strong style={{
                                       fontSize: '13px',
                                       overflow: 'hidden',
                                       textOverflow: 'ellipsis',
@@ -688,9 +686,9 @@ const Dashboard: React.FC = () => {
                                     textOverflow: 'ellipsis',
                                     whiteSpace: 'nowrap',
                                   }}
-                                  title={`腾讯会议：${meetingCode}`}
+                                  title={suppressHints ? undefined : t('room.meetingDetails', { code: meetingCode })}
                                 >
-                                  腾讯会议：{meetingCode}
+                                  {t('room.meetingDetails', { code: meetingCode })}
                                 </div>
                               )}
 
@@ -700,7 +698,7 @@ const Dashboard: React.FC = () => {
                                 overflow: 'hidden',
                                 marginBottom: '8px'
                               }}>
-                                <Text
+                                <Text className="room-description"
                                   type="secondary"
                                   style={{
                                     display: '-webkit-box',
@@ -754,17 +752,6 @@ const Dashboard: React.FC = () => {
                                 }}>
                                   {getStatusText(room.status)}
                                 </Tag>
-                                {/* 外部链接房间：列表页不展示语言/代码标识 */}
-                                {!room.coderpadUrl && (
-                                  <Tag color="blue" style={{
-                                    margin: 0,
-                                    fontSize: '9px',
-                                    padding: '1px 4px',
-                                    lineHeight: '1.2'
-                                  }}>
-                                    {room.language}
-                                  </Tag>
-                                )}
 
                                 {room.coderpadUrl && (
                                   <Tag
@@ -806,6 +793,9 @@ const Dashboard: React.FC = () => {
         <Modal
           title={t('room.createRoom')}
           open={createModalVisible}
+          closable={!pending.has('create')}
+          maskClosable={!pending.has('create')}
+          keyboard={!pending.has('create')}
           onCancel={() => {
             setCreateModalVisible(false);
             form.resetFields();
@@ -815,7 +805,7 @@ const Dashboard: React.FC = () => {
           <Form
             form={form}
             layout="vertical"
-            onFinish={handleCreateRoom}
+            onFinish={values => run('create', () => handleCreateRoom(values))}
           >
             <Form.Item
               name="name"
@@ -882,38 +872,13 @@ const Dashboard: React.FC = () => {
               </Form.Item>
             */}
 
-            {/* 有外部链接时不需要选择编程语言 */}
-            <Form.Item noStyle shouldUpdate={(prev, cur) => prev.coderpadUrl !== cur.coderpadUrl}>
-              {({ getFieldValue }) => {
-                const url = (getFieldValue('coderpadUrl') || '').trim();
-                if (hasValidUrl(url)) return null;
-                return (
-                  <Form.Item
-                    name="language"
-                    label={t('editor.language')}
-                    initialValue="javascript"
-                  >
-                    <Select>
-                      <Option value="javascript">JavaScript</Option>
-                      <Option value="typescript">TypeScript</Option>
-                      <Option value="python">Python</Option>
-                      <Option value="java">Java</Option>
-                      <Option value="cpp">C++</Option>
-                      <Option value="csharp">C#</Option>
-                      <Option value="go">Go</Option>
-                      <Option value="rust">Rust</Option>
-                    </Select>
-                  </Form.Item>
-                );
-              }}
-            </Form.Item>
 
             <Form.Item>
               <Space>
-                <Button type="primary" htmlType="submit">
+                <Button type="primary" htmlType="submit" loading={pending.has('create')}>
                   {t('common.create')}
                 </Button>
-                <Button onClick={() => {
+                <Button disabled={pending.has('create')} onClick={() => {
                   setCreateModalVisible(false);
                   form.resetFields();
                 }}>
@@ -927,6 +892,9 @@ const Dashboard: React.FC = () => {
         <Modal
           title={t('common.edit')}
           open={editModalVisible}
+          closable={!pending.has('edit')}
+          maskClosable={!pending.has('edit')}
+          keyboard={!pending.has('edit')}
           onCancel={() => {
             setEditModalVisible(false);
             setEditingRoom(null);
@@ -937,7 +905,7 @@ const Dashboard: React.FC = () => {
           <Form
             form={editForm}
             layout="vertical"
-            onFinish={handleUpdateRoom}
+            onFinish={values => run('edit', () => handleUpdateRoom(values))}
           >
             <Form.Item
               name="name"
@@ -1009,38 +977,13 @@ const Dashboard: React.FC = () => {
               }}
             </Form.Item>
 
-            {/* 有外部链接时不需要选择编程语言 */}
-            <Form.Item noStyle shouldUpdate={(prev, cur) => prev.coderpadUrl !== cur.coderpadUrl}>
-              {({ getFieldValue }) => {
-                const url = (getFieldValue('coderpadUrl') || '').trim();
-                if (hasValidUrl(url)) return null;
-                return (
-                  <Form.Item
-                    name="language"
-                    label={t('editor.language')}
-                    initialValue="javascript"
-                  >
-                    <Select>
-                      <Option value="javascript">JavaScript</Option>
-                      <Option value="typescript">TypeScript</Option>
-                      <Option value="python">Python</Option>
-                      <Option value="java">Java</Option>
-                      <Option value="cpp">C++</Option>
-                      <Option value="csharp">C#</Option>
-                      <Option value="go">Go</Option>
-                      <Option value="rust">Rust</Option>
-                    </Select>
-                  </Form.Item>
-                );
-              }}
-            </Form.Item>
 
             <Form.Item>
               <Space>
-                <Button type="primary" htmlType="submit">
+                <Button type="primary" htmlType="submit" loading={pending.has('edit')}>
                   {t('common.confirm')}
                 </Button>
-                <Button onClick={() => {
+                <Button disabled={pending.has('edit')} onClick={() => {
                   setEditModalVisible(false);
                   setEditingRoom(null);
                   editForm.resetFields();

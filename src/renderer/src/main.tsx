@@ -5,6 +5,7 @@ import './i18n'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import ToolboxPanel from './components/ToolboxPanel'
 import { initConfig } from './config'
 
 // 简单的初始化文本映射，在i18n完全加载前使用
@@ -102,6 +103,9 @@ console.log('🔄 About to call startApp...');
 
 // 立即渲染一个加载中的组件
 console.log('🔄 Rendering initial loading component...');
+if (window.api && location.hash === '#toolbox') {
+  createRoot(document.getElementById('root')!).render(<ToolboxPanel />);
+} else {
 try {
   const rootElement = document.getElementById('root');
   if (rootElement) {
@@ -163,3 +167,5 @@ setTimeout(() => {
     console.error('❌ startApp failed:', error);
   });
 }, 100);
+
+}

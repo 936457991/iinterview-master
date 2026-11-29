@@ -9,22 +9,26 @@ const api = {
   // 获取平台信息，用于显示正确的快捷键说明
   getPlatform: () => process.platform,
   
+  getScreenShareVisible: (): Promise<boolean> => ipcRenderer.invoke('screen-share:get-visible'),
+  setScreenShareVisible: (visible: boolean): Promise<boolean> => ipcRenderer.invoke('screen-share:set-visible', visible),
+  getMouseThroughShortcut: (): Promise<string | null> => ipcRenderer.invoke('get-mouse-through-shortcut'),
+  getMouseThroughMode: (): Promise<boolean> => ipcRenderer.invoke('get-mouse-through-mode'),
+  onMouseThroughModeChanged: (callback: (enabled: boolean) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, enabled: boolean) => callback(enabled)
+    ipcRenderer.on('mouse-through-mode-changed', listener)
+    return () => { ipcRenderer.off('mouse-through-mode-changed', listener) }
+  },
+
+  getScrollStatus: () => ipcRenderer.invoke('get-coderpad-scroll-status'),
+  onScrollStatusChanged: (callback: (status: string) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, status: string) => callback(status)
+    ipcRenderer.on('coderpad-scroll-status', listener)
+    return () => { ipcRenderer.off('coderpad-scroll-status', listener) }
+  },
+  openScrollSettings: () => ipcRenderer.invoke('open-coderpad-scroll-settings'),
+
   // 检查是否是开发环境
   isDev: () => process.env.NODE_ENV === 'development',
-  
-  // 监听同步内容触发事件（从主进程的全局快捷键）
-  onTriggerSyncContent: (callback: () => void) => {
-    // 先移除所有旧的监听器，确保只有一个监听器
-    ipcRenderer.removeAllListeners('trigger-sync-content')
-    ipcRenderer.on('trigger-sync-content', callback)
-    console.log('🔧 [Preload] 已注册 trigger-sync-content 监听器')
-  },
-  
-  // 移除同步内容监听器
-  offTriggerSyncContent: (callback: () => void) => {
-    ipcRenderer.off('trigger-sync-content', callback)
-    console.log('🔧 [Preload] 已移除 trigger-sync-content 监听器')
-  },
   
   // 透明度控制 API
   getOpacity: (): Promise<number> => {
