@@ -2,7 +2,6 @@ import React, { useEffect } from 'react';
 import { Form, Input, Button, Card, Typography, Space, Dropdown, Checkbox } from 'antd';
 import { UserOutlined, LockOutlined, GlobalOutlined } from '@ant-design/icons';
 import { useAuth } from '../contexts/AuthContext';
-import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { useRequestGuard } from '../hooks/useActionGuard';
@@ -12,7 +11,6 @@ const { Title, Text } = Typography;
 const Login: React.FC = () => {
   const { login, loginLoading } = useAuth();
   const { run } = useRequestGuard();
-  const navigate = useNavigate();
   const { t, i18n } = useTranslation();
   const [form] = Form.useForm();
 
@@ -53,11 +51,7 @@ const Login: React.FC = () => {
       localStorage.removeItem('electron_saved_credentials');
     }
 
-    const success = await login({ username, password });
-    if (success) {
-      navigate('/dashboard');
-    }
-    return success;
+    return login({ username, password });
   };
 
   return (

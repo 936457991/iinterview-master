@@ -56,11 +56,14 @@
     "sessionExpiredMessage": "您的登录会话已过期，请重新登录以继续使用。",
     "relogin": "重新登录",
     "rememberPassword": "记住密码",
-    "subtitle": "在同一间面试房间里写代码、讨论系统设计。",
+    "subtitle": "隐身无痕协助文档",
     "authFailedTitle": "认证失败",
     "authFailedMessage": "您的登录会话已失效，可能的原因：\n• 登录会话已过期\n• 账户已被禁用\n• 账户已被删除\n\n请重新登录以继续使用。"
   },
   "room": {
+    "waitingForLink": "正在等待代码或系统设计链接，链接就绪后会自动打开。",
+    "retrying": "暂时无法加载页面，正在重试。",
+    "switchWorkspace": "切换工作区",
     "noSharedLink": "房间还没有共享链接",
     "noSharedLinkHint": "请联系房间创建者添加 CoderPad 或系统设计链接。",
     "defaultName": "面试 {{number}}",
@@ -129,6 +132,13 @@
     "enterRoom": "进入房间",
     "shareRoom": "复制房间号",
     "endRoom": "结束房间",
+    "scroll": {
+      "top": "上滑到顶端",
+      "up": "上滑",
+      "down": "下滑",
+      "hover": "悬停 1 秒回到顶部",
+      "repeat": "悬停 1 秒开始滚动，保持悬停每秒滚动一次，移开即停"
+    },
     "leaveRoom": "离开房间",
     "roomCodeCopied": "房间号已复制到剪贴板",
     "passwordVisible": "密码可见",

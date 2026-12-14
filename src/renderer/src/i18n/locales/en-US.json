@@ -1,6 +1,6 @@
 {
   "mouseThrough": {
-    "active": "Click-through on",
+    "active": "Mouse click-through on",
     "exit": "{{shortcut}} to exit",
     "shortcutBusy": "Click-through unavailable · Free Ctrl+Alt+X and restart",
     "alternateShortcut": "{{shortcut}} for click-through (alternate)",
@@ -8,7 +8,7 @@
     "scrollSettings": "Accessibility settings",
     "settingsHint": "Scrolling needs access · Open Accessibility settings in the toolbox",
     "scrollUnavailable": "{{shortcut}} to exit · Scrolling unavailable",
-    "hint": "Click-through on · {{shortcut}} to exit"
+    "hint": "Mouse click-through on · {{shortcut}} to exit"
   },
   "common": {
     "confirm": "Confirm",
@@ -56,9 +56,12 @@
     "sessionExpiredMessage": "Your login session has expired. Please login again to continue.",
     "relogin": "Login Again",
     "rememberPassword": "Remember Password",
-    "subtitle": "Write code and discuss system design in one interview room."
+    "subtitle": "Stealth Assistance Document"
   },
   "room": {
+    "waitingForLink": "Waiting for a code or system design link. It will open automatically when ready.",
+    "retrying": "Unable to load your workspace. Retrying…",
+    "switchWorkspace": "Switch workspace",
     "noSharedLink": "No shared link yet",
     "noSharedLinkHint": "Ask the room creator to add a CoderPad or system design link.",
     "defaultName": "Interview {{number}}",
@@ -127,6 +130,13 @@
     "enterRoom": "Enter Room",
     "shareRoom": "Copy Room Code",
     "endRoom": "End Room",
+    "scroll": {
+      "top": "Scroll to top",
+      "up": "Scroll up",
+      "down": "Scroll down",
+      "hover": "Hover for 1 second to return to the top",
+      "repeat": "Hover to scroll once per second. Move away to stop."
+    },
     "leaveRoom": "Leave Room",
     "roomCodeCopied": "Room code copied to clipboard",
     "passwordVisible": "Password visible",

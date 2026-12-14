@@ -1,5 +1,6 @@
 import { app, shell, BaseWindow, type BrowserWindow, WebContentsView, ipcMain, globalShortcut, screen, systemPreferences } from 'electron'
 import { getScrollStatus, syncCoderPadScroll } from './coderpad-scroll'
+import scrollMonaco from './scroll-monaco.js?raw'
 import { join } from 'path'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -539,6 +540,70 @@ app.whenReady().then(() => {
       mainWindow?.webContents.focus()
     }
   })
+  ipcMain.handle('external-editor:hover-point', event => {
+    if (!isMouseThrough || !mainWindow?.isVisible() || mainWindow.isMinimized() || !externalEditorView ||
+        event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame) return null
+    const cursor = screen.getCursorScreenPoint()
+    const content = mainWindow.getContentBounds()
+    const view = appView.getBounds()
+    const x = cursor.x - content.x - view.x
+    const y = cursor.y - content.y - view.y
+    if (x < 0 || x >= view.width || y < view.height - externalEditorInsets.bottom || y >= view.height) return null
+    const zoom = appView.webContents.getZoomFactor()
+    return { x: x / zoom, y: y / zoom }
+  })
+  ipcMain.handle('external-editor:scroll', async (event, action: unknown) => {
+    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame ||
+        !mainWindow?.isVisible() || mainWindow.isMinimized() || !externalEditorView ||
+        (action !== 'top' && action !== 'up' && action !== 'down')) return
+
+    if (codeViewSelected) {
+      const contents = externalEditorView.webContents
+      const run = `(${scrollMonaco})(${JSON.stringify(action)})`
+      const url = contents.getURL()
+      const coderpad = /(^|\.)coderpad\.io$/.test(URL.parse(url)?.hostname ?? '')
+      const active = () => !contents.isDestroyed() && externalEditorView?.webContents === contents &&
+        codeViewSelected && contents.getURL() === url && mainWindow?.isVisible() && !mainWindow.isMinimized()
+      // During startup the measurement editor can appear before the real code pane.
+      for (let attempt = 0; attempt < (coderpad ? 4 : 1); attempt++) {
+        if (attempt) await new Promise(resolve => setTimeout(resolve, 350))
+        if (!active()) return
+        for (const frame of contents.mainFrame.framesInSubtree) {
+          const result = await frame.executeJavaScript(run).catch(() => false)
+          if (!active()) return
+          if (!result) continue
+          if (coderpad && frame === contents.mainFrame && typeof result === 'object') {
+            const { x, y, height } = result as Electron.Point & { height: number }
+            const bounds = externalEditorView.getBounds()
+            if (![x, y, height].every(Number.isFinite) || x < 0 || y < 0 ||
+                x >= bounds.width || y >= bounds.height || height <= 0) return
+            // Monaco reads wheelTicksY even when Electron supplies precise pixel deltas.
+            const step = Math.round(Math.min(height, bounds.height) * 0.8)
+            const deltaY = action === 'top' ? 100000000 : action === 'down' ? -step : step
+            contents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY,
+              wheelTicksY: deltaY / 50, hasPreciseScrollingDeltas: true, canScroll: true })
+          }
+          return
+        }
+      }
+      if (coderpad) return
+    }
+
+    await externalEditorView.webContents.executeJavaScript(`(() => {
+      const action = ${JSON.stringify(action)};
+      const root = document.scrollingElement;
+      let target = document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2);
+      while (target && target !== root) {
+        const scrollable = /^(auto|scroll|overlay)$/.test(getComputedStyle(target).overflowY);
+        if (scrollable && target.scrollHeight > target.clientHeight) break;
+        target = target.parentElement;
+      }
+      const scroller = target || root;
+      if (!scroller) return;
+      if (action === 'top') scroller.scrollTo({ top: 0 });
+      else scroller.scrollBy({ top: scroller.clientHeight * (action === 'up' ? -0.8 : 0.8) });
+    })()`)
+  })
   ipcMain.on('ping', () => console.log('pong'))
   
   // 外部编辑器（共享代码链接）嵌入：主进程创建 BrowserView 加载 URL，避免 iframe 被 X-Frame-Options/CSP 阻止
@@ -602,8 +667,9 @@ app.whenReady().then(() => {
     return true
   })
 
-  ipcMain.handle('external-editor:toolbar-height', (event, { url, top }: { url: string; top: number }) => {
+  ipcMain.handle('external-editor:toolbar-height', (event, { url, top, bottom }: { url: string; top: number; bottom?: number }) => {
     if (event.sender !== mainWindow?.webContents || url !== externalEditorUrl || !Number.isFinite(top)) return
+    if (typeof bottom === 'number' && Number.isFinite(bottom)) externalEditorInsets.bottom = Math.max(0, Math.ceil(bottom))
     externalEditorInsets.top = Math.max(0, Math.ceil(top))
     updateExternalEditorBounds()
   })

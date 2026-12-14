@@ -121,9 +121,9 @@ export const usersAPI = {
 
 // Rooms API
 export const roomsAPI = {
-  getMyRooms: (type?: 'created' | 'history') => {
+  getMyRooms: (type?: 'created' | 'history', signal?: AbortSignal) => {
     const params = type ? `?type=${type}` : '';
-    return api.get(`/rooms/my-rooms${params}`);
+    return api.get(`/rooms/my-rooms${params}`, { signal, headers: { 'Cache-Control': 'no-cache' } });
   },
   getMyCreatedRooms: () => api.get('/rooms/my-rooms?type=created'),
   getHistory: () => api.get('/rooms/my-rooms?type=history'),

@@ -9,7 +9,6 @@ import 'dayjs/locale/zh-cn';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Login from './components/Login';
 import MouseThroughNotice from './components/MouseThroughNotice';
-import Dashboard from './components/Dashboard';
 import RoomWorkspace from './components/RoomWorkspace';
 import 'antd/dist/reset.css';
 
@@ -23,45 +22,20 @@ const englishTheme: ThemeConfig = {
   },
 };
 
-// Protected Route Component
-const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+function WorkspaceRoutes() {
   const { user, loading } = useAuth();
+  const { t } = useTranslation();
+  if (loading) return <div>{t('common.loading')}</div>;
 
-  console.log('🛡️ ProtectedRoute - loading:', loading, 'user:', !!user);
-
-  if (loading) {
-    console.log('⏳ ProtectedRoute showing loading...');
-    return <div style={{ padding: '20px' }}>Loading authentication...</div>;
-  }
-
-  if (user) {
-    console.log('✅ ProtectedRoute - user authenticated, showing children');
-    return <>{children}</>;
-  } else {
-    console.log('🚫 ProtectedRoute - no user, redirecting to login');
-    return <Navigate to="/login" replace />;
-  }
-};
-
-// Public Route Component (redirect to dashboard if already logged in)
-const PublicRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, loading } = useAuth();
-
-  console.log('🌐 PublicRoute - loading:', loading, 'user:', !!user);
-
-  if (loading) {
-    console.log('⏳ PublicRoute showing loading...');
-    return <div style={{ padding: '20px' }}>Loading authentication...</div>;
-  }
-
-  if (user) {
-    console.log('✅ PublicRoute - user authenticated, redirecting to dashboard');
-    return <Navigate to="/dashboard" replace />;
-  } else {
-    console.log('🔓 PublicRoute - no user, showing login');
-    return <>{children}</>;
-  }
-};
+  return (
+    <Routes>
+      <Route path="/login" element={user ? <Navigate to="/workspace" replace /> : <Login />} />
+      <Route path="/workspace" element={user ? <RoomWorkspace /> : <Navigate to="/login" replace />} />
+      <Route path="/room/:roomId" element={user ? <RoomWorkspace /> : <Navigate to="/login" replace />} />
+      <Route path="*" element={<Navigate to={user ? '/workspace' : '/login'} replace />} />
+    </Routes>
+  );
+}
 
 function App(): React.JSX.Element {
   const { i18n } = useTranslation();
@@ -79,55 +53,7 @@ function App(): React.JSX.Element {
           <Router>
             <div className="app-frame">
               <MouseThroughNotice>
-                <Routes>
-                  <Route
-                    path="/login"
-                    element={
-                      <PublicRoute>
-                        <Login />
-                      </PublicRoute>
-                    }
-                  />
-                  <Route
-                    path="/dashboard"
-                    element={
-                      <ProtectedRoute>
-                        <Dashboard />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/room/:roomId"
-                    element={
-                      <ProtectedRoute>
-                        <RoomWorkspace />
-                      </ProtectedRoute>
-                    }
-                  />
-                  <Route
-                    path="/"
-                    element={
-                      (() => {
-                        console.log('🏠 Root route (/) accessed with HashRouter, redirecting to dashboard');
-                        return <Navigate to="/dashboard" replace />;
-                      })()
-                    }
-                  />
-                  {/* 添加一个 catch-all 路由用于调试 */}
-                  <Route
-                    path="*"
-                    element={
-                      <div style={{ padding: '20px' }}>
-                        <h2>🔍 Debug: Unknown Route</h2>
-                        <p>Current hash: {window.location.hash}</p>
-                        <p>Current pathname: {window.location.pathname}</p>
-                        <button onClick={() => window.location.hash = '#/dashboard'}>
-                          Go to Dashboard
-                        </button>
-                      </div>
-                    }
-                  />
-                </Routes>
+                <WorkspaceRoutes />
               </MouseThroughNotice>
             </div>
           </Router>
