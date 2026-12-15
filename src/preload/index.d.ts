@@ -10,7 +10,6 @@ interface API {
   getScrollStatus: () => Promise<string>
   onScrollStatusChanged: (callback: (status: string) => void) => () => void
   openScrollSettings: () => Promise<void>
-  isDev: () => boolean
   getOpacity: () => Promise<number>
   setOpacity: (opacity: number) => Promise<number>
 }

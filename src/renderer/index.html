@@ -2,15 +2,17 @@
 <html>
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>InterviewHelp</title>
-    <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
+    <script>
+      if (localStorage.getItem('interviewhelp-theme') === 'dark') {
+        document.documentElement.dataset.theme = 'dark'
+      }
+    </script>
+    <style>html[data-theme="dark"] { background: #141922; color-scheme: dark; }</style>
   </head>
-
   <body>
-    <div id="root">
-
-    </div>
-   
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

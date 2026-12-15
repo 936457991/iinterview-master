@@ -1,4 +1,14 @@
-import { app, shell, BaseWindow, type BrowserWindow, WebContentsView, ipcMain, globalShortcut, screen, systemPreferences } from 'electron'
+import {
+  app,
+  shell,
+  BaseWindow,
+  type BrowserWindow,
+  WebContentsView,
+  ipcMain,
+  globalShortcut,
+  screen,
+  systemPreferences
+} from 'electron'
 import { getScrollStatus, syncCoderPadScroll } from './coderpad-scroll'
 import scrollMonaco from './scroll-monaco.js?raw'
 import { join } from 'path'
@@ -31,10 +41,15 @@ let toolbox: WebContentsView | null = null
 function layoutToolbox(): void {
   if (!toolbox || !mainWindow) return
   const [width, height] = mainWindow.getContentSize()
-  const panelWidth = Math.min(252, width)
+  const panelWidth = Math.min(276, width)
   const y = externalEditorInsets.top
-  toolbox.setBounds({ x: width - panelWidth, y, width: panelWidth,
-    height: Math.max(0, Math.min(process.platform === 'darwin' ? 178 : 150, height - y)) })
+  const panelHeight = process.platform === 'darwin' ? 268 : 228
+  toolbox.setBounds({
+    x: width - panelWidth,
+    y,
+    width: panelWidth,
+    height: Math.max(0, Math.min(panelHeight, height - y - externalEditorInsets.bottom))
+  })
 }
 
 function closeToolbox(): void {
@@ -56,9 +71,13 @@ function closeOnEscape(event: Electron.Event, input: Electron.Input): void {
 
 async function openToolbox(): Promise<void> {
   if (!mainWindow || !externalEditorView || isMouseThrough || toolbox) return
-  const panel = new WebContentsView({ webPreferences: {
-    preload: join(__dirname, '../preload/index.js'), contextIsolation: true, sandbox: true
-  } })
+  const panel = new WebContentsView({
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true,
+      sandbox: true
+    }
+  })
   toolbox = panel
   panel.setVisible(false)
   panel.setBorderRadius(10)
@@ -66,13 +85,15 @@ async function openToolbox(): Promise<void> {
   layoutToolbox()
   mainWindow.webContents.send('toolbox:changed', true)
   panel.webContents.on('before-input-event', closeOnEscape)
-  panel.webContents.on('will-navigate', event => event.preventDefault())
+  panel.webContents.on('will-navigate', (event) => event.preventDefault())
   panel.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   try {
     if (is.dev && process.env.ELECTRON_RENDERER_URL) {
       await panel.webContents.loadURL(new URL('#toolbox', process.env.ELECTRON_RENDERER_URL).href)
     } else {
-      await panel.webContents.loadFile(join(__dirname, '../renderer/index.html'), { hash: 'toolbox' })
+      await panel.webContents.loadFile(join(__dirname, '../renderer/index.html'), {
+        hash: 'toolbox'
+      })
     }
     if (toolbox === panel) {
       panel.setVisible(true)
@@ -92,12 +113,9 @@ function syncExternalScroll(): void {
 
 const MOVE_STEP = 50
 const SIZE_STEP = 50
-function updateExternalEditorBounds(insets?: { top?: number; right?: number; bottom?: number; left?: number }) {
+function updateExternalEditorBounds(): void {
   if (!mainWindow || !externalEditorView) return
-  const { top, right, bottom, left } = {
-    ...externalEditorInsets,
-    ...(insets || {})
-  }
+  const { top, right, bottom, left } = externalEditorInsets
   // 用 getContentSize() 避免部分平台/缩放场景下 getContentBounds() 造成的边界偏差（可能导致工具条被 BrowserView 覆盖）
   const [contentWidth, contentHeight] = mainWindow.getContentSize()
   const safeTop = Math.max(0, Math.min(top ?? 0, contentHeight))
@@ -114,19 +132,15 @@ function updateExternalEditorBounds(insets?: { top?: number; right?: number; bot
   syncExternalScroll()
 }
 
-function resetWebContentsZoom(wc: Electron.WebContents | null | undefined) {
-  if (!wc) return
+function resetWebContentsZoom(wc: Electron.WebContents): void {
+  if (wc.isDestroyed()) return
   try {
     wc.setZoomFactor(1)
     wc.setZoomLevel(0)
-    const anyWc: any = wc as any
-    if (typeof anyWc.setVisualZoomLevelLimits === 'function') {
-      try {
-        const ret = anyWc.setVisualZoomLevelLimits(1, 1)
-        if (ret && typeof ret.catch === 'function') ret.catch(() => {})
-      } catch {}
-    }
-  } catch {}
+    void wc.setVisualZoomLevelLimits(1, 1).catch(() => {})
+  } catch (error) {
+    console.warn('Could not reset view zoom', error)
+  }
 }
 
 function setMacDockVisibility(visible: boolean): void {
@@ -149,30 +163,51 @@ function syncAppIcon(win: EditorWindow): void {
 }
 
 function getScreenShareWindow(event: Electron.IpcMainInvokeEvent): EditorWindow {
-  if (!mainWindow || (event.sender !== mainWindow.webContents && event.sender !== toolbox?.webContents) ||
-      event.senderFrame !== event.sender.mainFrame) {
+  if (
+    !mainWindow ||
+    (event.sender !== mainWindow.webContents && event.sender !== toolbox?.webContents) ||
+    event.senderFrame !== event.sender.mainFrame
+  ) {
     throw new Error('Only the main application window can control screen sharing')
   }
   return mainWindow
 }
 
+const titleBars = {
+  light: { height: 32, color: '#f6f9fd', symbolColor: '#172441' },
+  dark: { height: 32, color: '#141922', symbolColor: '#ecf1f8' }
+}
+
 // The renderer and external editor outlive the native window when macOS needs
 // a fresh shareable window. Their document, focus and session stay in memory.
-function attachWindow(view: WebContentsView, protectedContent: boolean, previous?: EditorWindow): EditorWindow {
-  const win = Object.assign(new BaseWindow({
-    width: 900,
-    height: 670,
-    ...previous?.getNormalBounds(),
-    title: previous?.getTitle() ?? app.getName(),
-    show: false,
-    autoHideMenuBar: true,
-    ...(process.platform === 'darwin' || process.platform === 'win32' ? { titleBarStyle: 'hidden' as const } : {}),
-    ...(process.platform === 'win32' ? {
-      titleBarOverlay: { height: 32, color: '#eeedf0', symbolColor: '#37363b' }
-    } : {}),
-    alwaysOnTop: previous?.isAlwaysOnTop() ?? true,
-    ...(process.platform !== 'darwin' ? { icon: process.platform === 'win32' ? windowsIcon : icon } : {})
-  }), { webContents: view.webContents })
+function attachWindow(
+  view: WebContentsView,
+  protectedContent: boolean,
+  previous?: EditorWindow
+): EditorWindow {
+  const win = Object.assign(
+    new BaseWindow({
+      width: 900,
+      height: 670,
+      ...previous?.getNormalBounds(),
+      title: previous?.getTitle() ?? app.getName(),
+      show: false,
+      autoHideMenuBar: true,
+      ...(process.platform === 'darwin' || process.platform === 'win32'
+        ? { titleBarStyle: 'hidden' as const }
+        : {}),
+      ...(process.platform === 'win32'
+        ? {
+            titleBarOverlay: titleBars.light
+          }
+        : {}),
+      alwaysOnTop: previous?.isAlwaysOnTop() ?? true,
+      ...(process.platform !== 'darwin'
+        ? { icon: process.platform === 'win32' ? windowsIcon : icon }
+        : {})
+    }),
+    { webContents: view.webContents }
+  )
   win.setContentProtection(protectedContent)
   if (previous) {
     win.setOpacity(previous.getOpacity())
@@ -188,7 +223,7 @@ function attachWindow(view: WebContentsView, protectedContent: boolean, previous
   if (toolbox) win.contentView.addChildView(toolbox)
   mainWindow = win
 
-  const layout = () => {
+  const layout = (): void => {
     if (mainWindow !== win) return
     const [width, height] = win.getContentSize()
     view.setBounds({ x: 0, y: 0, width, height })
@@ -264,31 +299,20 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  // 🔍 强制重置 UI 缩放（解决“整个 UI 被放大且重启仍不生效”——Chromium 会持久化 zoomLevel）
-  const resetUiZoom = () => {
-    if (!mainWindow) return
-    try {
-      resetWebContentsZoom(win.webContents)
-      console.log('🔎 UI zoom reset to 100% and locked')
-    } catch (e) {
-      console.warn('🔎 Failed to reset/lock UI zoom:', e)
-    }
-  }
-
+  // Chromium persists zoom between launches.
+  const resetUiZoom = (): void => resetWebContentsZoom(win.webContents)
   win.webContents.on('did-finish-load', resetUiZoom)
   win.webContents.on('did-navigate', resetUiZoom)
   win.webContents.on('did-navigate-in-page', resetUiZoom)
-  win.webContents.on('zoom-changed', () => resetUiZoom())
+  win.webContents.on('zoom-changed', resetUiZoom)
 
   // HMR for renderer base on electron-vite cli.
   // Load the remote URL for development or the local html file for production.
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     win.webContents.loadURL(process.env['ELECTRON_RENDERER_URL'])
-    win.webContents.openDevTools({mode:'detach'})
+    win.webContents.openDevTools({ mode: 'detach' })
   } else {
     win.webContents.loadFile(join(__dirname, '../renderer/index.html'))
-        // win.webContents.openDevTools({mode:'detach'})
-
   }
 
   // 注册快捷键
@@ -313,19 +337,26 @@ function toggleMouseThrough(): void {
 }
 
 function registerMouseThroughShortcut(): void {
-  const shortcuts = process.platform === 'win32'
-    ? ['Control+Alt+X', 'Control+Alt+Shift+X']
-    : ['CommandOrControl+Alt+X']
-  mouseThroughShortcut = shortcuts.find(key => globalShortcut.register(key, toggleMouseThrough)) ?? null
+  const shortcuts =
+    process.platform === 'win32'
+      ? ['Control+Alt+X', 'Control+Alt+Shift+X']
+      : ['CommandOrControl+Alt+X']
+  mouseThroughShortcut =
+    shortcuts.find((key) => globalShortcut.register(key, toggleMouseThrough)) ?? null
   if (mouseThroughShortcut !== shortcuts[0]) {
-    console.warn('Click-through hotkey registration failed for', shortcuts[0], 'active:', mouseThroughShortcut)
+    console.warn(
+      'Click-through hotkey registration failed for',
+      shortcuts[0],
+      'active:',
+      mouseThroughShortcut
+    )
   }
 }
 
 // 注册全局快捷键
 function registerGlobalShortcuts(): void {
   try {
-    const executeInActiveWebContents = (js: string) => {
+    const executeInActiveWebContents = (js: string): void => {
       const wc = externalEditorView?.webContents ?? mainWindow?.webContents
       if (!wc) return
       wc.executeJavaScript(js).catch(() => {})
@@ -350,7 +381,6 @@ function registerGlobalShortcuts(): void {
         const currentOpacity = mainWindow.getOpacity()
         const newOpacity = Math.max(0.1, currentOpacity - 0.1)
         mainWindow.setOpacity(newOpacity)
-        console.log(`透明度设置为: ${newOpacity}`)
       }
     })
 
@@ -360,7 +390,6 @@ function registerGlobalShortcuts(): void {
         const currentOpacity = mainWindow.getOpacity()
         const newOpacity = Math.min(1.0, currentOpacity + 0.1)
         mainWindow.setOpacity(newOpacity)
-        console.log(`透明度设置为: ${newOpacity}`)
       }
     })
 
@@ -447,34 +476,37 @@ function registerGlobalShortcuts(): void {
       if (mainWindow) {
         const isCurrentlyOnTop = mainWindow.isAlwaysOnTop()
         const newState = !isCurrentlyOnTop
-        
+
         // Windows 平台使用 screen-saver 级别确保真正置顶
         if (process.platform === 'win32') {
           mainWindow.setAlwaysOnTop(newState, newState ? 'screen-saver' : 'normal')
-          console.log(`🪟 Windows 窗口置顶: ${newState ? '开启 (screen-saver级别)' : '关闭'}`)
         } else {
           mainWindow.setAlwaysOnTop(newState)
-          console.log(`窗口置顶: ${newState ? '开启' : '关闭'}`)
         }
       }
     })
 
     // 键盘滚动快捷键 - 基础滚动（增大滚动量以提高响应性）
-    const SCROLL_AMOUNT = 150  // 从 50 增加到 150
-    const FAST_SCROLL_AMOUNT = 500  // 从 200 增加到 500
+    const SCROLL_AMOUNT = 150 // 从 50 增加到 150
+    const FAST_SCROLL_AMOUNT = 500 // 从 200 增加到 500
 
-    const wheelScrollActive = (deltaX: number, deltaY: number) => {
+    const wheelScrollActive = (deltaX: number, deltaY: number): void => {
       if (externalEditorView) {
         try {
+          const { width, height } = externalEditorView.getBounds()
           externalEditorView.webContents.focus()
           externalEditorView.webContents.sendInputEvent({
             type: 'mouseWheel',
+            x: Math.floor(width / 2),
+            y: Math.floor(height / 2),
             deltaX,
             deltaY,
             canScroll: true
-          } as any)
+          })
           return
-        } catch {}
+        } catch {
+          // A navigating view can reject native input. Fall back to window.scrollBy below.
+        }
       }
       // fallback: 走渲染层 JS 滚动
       executeInActiveWebContents(`
@@ -487,7 +519,10 @@ function registerGlobalShortcuts(): void {
       ['CommandOrControl+Alt+Shift', FAST_SCROLL_AMOUNT]
     ] as const) {
       for (const [key, x, y] of [
-        ['Up', 0, -distance], ['Down', 0, distance], ['Left', -distance, 0], ['Right', distance, 0]
+        ['Up', 0, -distance],
+        ['Down', 0, distance],
+        ['Left', -distance, 0],
+        ['Right', distance, 0]
       ] as const) {
         globalShortcut.register(`${prefix}+${key}`, () => wheelScrollActive(x, y))
       }
@@ -498,7 +533,9 @@ function registerGlobalShortcuts(): void {
       PageUp: 'window.scrollBy(0, -window.innerHeight * 0.8)',
       PageDown: 'window.scrollBy(0, window.innerHeight * 0.8)'
     })) {
-      globalShortcut.register(`CommandOrControl+Shift+${key}`, () => executeInActiveWebContents(scroll))
+      globalShortcut.register(`CommandOrControl+Shift+${key}`, () =>
+        executeInActiveWebContents(scroll)
+      )
     }
   } catch (error) {
     console.error('注册快捷键失败:', error)
@@ -529,44 +566,92 @@ app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.ProgramHelp.app')
 
   // IPC handlers
-  ipcMain.handle('toolbox:toggle', event => {
-    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame) return
+  ipcMain.handle('titlebar:theme', (event, mode: unknown) => {
+    if (
+      process.platform !== 'win32' ||
+      !mainWindow ||
+      event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      return
+    mainWindow.setTitleBarOverlay(mode === 'dark' ? titleBars.dark : titleBars.light)
+  })
+
+  // A native editor sits above the renderer, including its modal dialogs.
+  ipcMain.handle('external-editor:editing', (event, editing: boolean) => {
+    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame)
+      return
+    if (editing) {
+      closeToolbox()
+      appView.webContents.focus()
+    }
+    externalEditorView?.setVisible(!editing)
+  })
+
+  ipcMain.handle('toolbox:toggle', (event) => {
+    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame)
+      return
     if (toolbox) return closeToolbox()
     else return openToolbox()
   })
-  ipcMain.handle('toolbox:close', event => {
+  ipcMain.handle('toolbox:close', (event) => {
     if (event.sender === toolbox?.webContents) {
       closeToolbox()
       mainWindow?.webContents.focus()
     }
   })
-  ipcMain.handle('external-editor:hover-point', event => {
-    if (!isMouseThrough || !mainWindow?.isVisible() || mainWindow.isMinimized() || !externalEditorView ||
-        event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame) return null
+  ipcMain.handle('external-editor:hover-point', (event) => {
+    if (
+      !isMouseThrough ||
+      !mainWindow?.isVisible() ||
+      mainWindow.isMinimized() ||
+      !externalEditorView ||
+      event.sender !== appView?.webContents ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      return null
     const cursor = screen.getCursorScreenPoint()
     const content = mainWindow.getContentBounds()
     const view = appView.getBounds()
     const x = cursor.x - content.x - view.x
     const y = cursor.y - content.y - view.y
-    if (x < 0 || x >= view.width || y < view.height - externalEditorInsets.bottom || y >= view.height) return null
+    if (
+      x < 0 ||
+      x >= view.width ||
+      y < view.height - externalEditorInsets.bottom ||
+      y >= view.height
+    )
+      return null
     const zoom = appView.webContents.getZoomFactor()
     return { x: x / zoom, y: y / zoom }
   })
   ipcMain.handle('external-editor:scroll', async (event, action: unknown) => {
-    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame ||
-        !mainWindow?.isVisible() || mainWindow.isMinimized() || !externalEditorView ||
-        (action !== 'top' && action !== 'up' && action !== 'down')) return
+    if (
+      event.sender !== appView?.webContents ||
+      event.senderFrame !== event.sender.mainFrame ||
+      !mainWindow?.isVisible() ||
+      mainWindow.isMinimized() ||
+      !externalEditorView ||
+      (action !== 'top' && action !== 'up' && action !== 'down')
+    )
+      return
 
     if (codeViewSelected) {
       const contents = externalEditorView.webContents
       const run = `(${scrollMonaco})(${JSON.stringify(action)})`
       const url = contents.getURL()
       const coderpad = /(^|\.)coderpad\.io$/.test(URL.parse(url)?.hostname ?? '')
-      const active = () => !contents.isDestroyed() && externalEditorView?.webContents === contents &&
-        codeViewSelected && contents.getURL() === url && mainWindow?.isVisible() && !mainWindow.isMinimized()
+      const active = (): boolean =>
+        !contents.isDestroyed() &&
+        externalEditorView?.webContents === contents &&
+        codeViewSelected &&
+        contents.getURL() === url &&
+        mainWindow !== null &&
+        mainWindow.isVisible() &&
+        !mainWindow.isMinimized()
       // During startup the measurement editor can appear before the real code pane.
       for (let attempt = 0; attempt < (coderpad ? 4 : 1); attempt++) {
-        if (attempt) await new Promise(resolve => setTimeout(resolve, 350))
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 350))
         if (!active()) return
         for (const frame of contents.mainFrame.framesInSubtree) {
           const result = await frame.executeJavaScript(run).catch(() => false)
@@ -575,13 +660,28 @@ app.whenReady().then(() => {
           if (coderpad && frame === contents.mainFrame && typeof result === 'object') {
             const { x, y, height } = result as Electron.Point & { height: number }
             const bounds = externalEditorView.getBounds()
-            if (![x, y, height].every(Number.isFinite) || x < 0 || y < 0 ||
-                x >= bounds.width || y >= bounds.height || height <= 0) return
+            if (
+              ![x, y, height].every(Number.isFinite) ||
+              x < 0 ||
+              y < 0 ||
+              x >= bounds.width ||
+              y >= bounds.height ||
+              height <= 0
+            )
+              return
             // Monaco reads wheelTicksY even when Electron supplies precise pixel deltas.
             const step = Math.round(Math.min(height, bounds.height) * 0.8)
             const deltaY = action === 'top' ? 100000000 : action === 'down' ? -step : step
-            contents.sendInputEvent({ type: 'mouseWheel', x, y, deltaX: 0, deltaY,
-              wheelTicksY: deltaY / 50, hasPreciseScrollingDeltas: true, canScroll: true })
+            contents.sendInputEvent({
+              type: 'mouseWheel',
+              x,
+              y,
+              deltaX: 0,
+              deltaY,
+              wheelTicksY: deltaY / 50,
+              hasPreciseScrollingDeltas: true,
+              canScroll: true
+            })
           }
           return
         }
@@ -604,142 +704,161 @@ app.whenReady().then(() => {
       else scroller.scrollBy({ top: scroller.clientHeight * (action === 'up' ? -0.8 : 0.8) });
     })()`)
   })
-  ipcMain.on('ping', () => console.log('pong'))
-  
+
   // 外部编辑器（共享代码链接）嵌入：主进程创建 BrowserView 加载 URL，避免 iframe 被 X-Frame-Options/CSP 阻止
-  ipcMain.handle('external-editor:set', async (_event, payload: { url: string; viewMode?: string; topOffset?: number; top?: number; right?: number; bottom?: number; left?: number }) => {
-    if (!mainWindow) return false
-    const url = payload?.url
-    if (!url || typeof url !== 'string') return false
+  ipcMain.handle(
+    'external-editor:set',
+    async (
+      _event,
+      payload: {
+        url: string
+        viewMode?: string
+        topOffset?: number
+        top?: number
+        right?: number
+        bottom?: number
+        left?: number
+      }
+    ) => {
+      if (!mainWindow) return false
+      const url = payload?.url
+      if (!url || typeof url !== 'string') return false
 
-    codeViewSelected = payload.viewMode === 'code'
-    // 只要 URL 不变，就不要重建 BrowserView（避免“工具箱/参数变化导致页面刷新”）
-    if (!externalEditorView) {
-      externalEditorView = new WebContentsView({
-        webPreferences: {
-          nodeIntegration: false,
-          contextIsolation: true,
-          sandbox: true
-        } as any
-      })
-      mainWindow.contentView.addChildView(externalEditorView)
-      externalEditorView.webContents.on('before-input-event', closeOnEscape)
-      externalEditorView.webContents.on('did-start-loading', () => syncCoderPadScroll(mainWindow, null, false))
-      externalEditorView.webContents.on('did-stop-loading', syncExternalScroll)
-      externalEditorView.webContents.on('render-process-gone', () => syncCoderPadScroll(mainWindow, null, false))
+      codeViewSelected = payload.viewMode === 'code'
+      // 只要 URL 不变，就不要重建 BrowserView（避免“工具箱/参数变化导致页面刷新”）
+      if (!externalEditorView) {
+        externalEditorView = new WebContentsView({
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true
+          }
+        })
+        mainWindow.contentView.addChildView(externalEditorView)
+        const contents = externalEditorView.webContents
+        const resetZoom = (): void => resetWebContentsZoom(contents)
+        contents.on('before-input-event', closeOnEscape)
+        contents.on('did-start-loading', () => syncCoderPadScroll(mainWindow, null, false))
+        contents.on('did-stop-loading', syncExternalScroll)
+        contents.on('render-process-gone', () => syncCoderPadScroll(mainWindow, null, false))
+        contents.on('did-finish-load', resetZoom)
+        contents.on('did-navigate', resetZoom)
+        contents.on('zoom-changed', resetZoom)
+        contents.setWindowOpenHandler((details) => {
+          shell.openExternal(details.url)
+          return { action: 'deny' }
+        })
+      }
+
+      // 兼容旧字段 topOffset，同时支持四边 insets
+      externalEditorInsets = {
+        top: payload?.top ?? payload?.topOffset ?? 0,
+        right: payload?.right ?? 0,
+        bottom: payload?.bottom ?? 0,
+        left: payload?.left ?? 0
+      }
+      updateExternalEditorBounds()
+
+      // 主进程兜底：定时校正 BrowserView bounds，避免长时间运行后出现漂移覆盖工具条（表现为顶部“紫色一条线”）
+      if (!externalEditorBoundsKeepAliveTimer) {
+        externalEditorBoundsKeepAliveTimer = setInterval(() => {
+          try {
+            if (mainWindow && externalEditorView) updateExternalEditorBounds()
+          } catch (error) {
+            console.warn('Could not refresh editor bounds', error)
+          }
+        }, 2000)
+      }
+
+      resetWebContentsZoom(externalEditorView.webContents)
+
+      if (externalEditorUrl !== url) {
+        closeToolbox()
+        externalEditorUrl = url
+        await externalEditorView.webContents.loadURL(url)
+      }
+      return true
     }
+  )
 
-    // 兼容旧字段 topOffset，同时支持四边 insets
-    externalEditorInsets = {
-      top: payload?.top ?? (payload?.topOffset ?? 0),
-      right: payload?.right ?? 0,
-      bottom: payload?.bottom ?? 0,
-      left: payload?.left ?? 0
+  ipcMain.handle(
+    'external-editor:toolbar-height',
+    (event, { url, top, bottom }: { url: string; top: number; bottom?: number }) => {
+      if (
+        event.sender !== mainWindow?.webContents ||
+        url !== externalEditorUrl ||
+        !Number.isFinite(top)
+      )
+        return
+      if (typeof bottom === 'number' && Number.isFinite(bottom))
+        externalEditorInsets.bottom = Math.max(0, Math.ceil(bottom))
+      externalEditorInsets.top = Math.max(0, Math.ceil(top))
+      updateExternalEditorBounds()
     }
-    updateExternalEditorBounds(externalEditorInsets)
-
-    // 主进程兜底：定时校正 BrowserView bounds，避免长时间运行后出现漂移覆盖工具条（表现为顶部“紫色一条线”）
-    if (!externalEditorBoundsKeepAliveTimer) {
-      externalEditorBoundsKeepAliveTimer = setInterval(() => {
-        try {
-          if (mainWindow && externalEditorView) updateExternalEditorBounds()
-        } catch {}
-      }, 2000)
-    }
-
-    resetWebContentsZoom(externalEditorView.webContents)
-
-    // 外链统一走系统浏览器
-    externalEditorView.webContents.setWindowOpenHandler((details) => {
-      shell.openExternal(details.url)
-      return { action: 'deny' }
-    })
-
-    externalEditorView.webContents.on('did-finish-load', () => resetWebContentsZoom(externalEditorView?.webContents))
-    externalEditorView.webContents.on('did-navigate', () => resetWebContentsZoom(externalEditorView?.webContents))
-    externalEditorView.webContents.on('zoom-changed', () => resetWebContentsZoom(externalEditorView?.webContents))
-
-    if (externalEditorUrl !== url) {
-      closeToolbox()
-      externalEditorUrl = url
-      await externalEditorView.webContents.loadURL(url)
-    }
-    return true
-  })
-
-  ipcMain.handle('external-editor:toolbar-height', (event, { url, top, bottom }: { url: string; top: number; bottom?: number }) => {
-    if (event.sender !== mainWindow?.webContents || url !== externalEditorUrl || !Number.isFinite(top)) return
-    if (typeof bottom === 'number' && Number.isFinite(bottom)) externalEditorInsets.bottom = Math.max(0, Math.ceil(bottom))
-    externalEditorInsets.top = Math.max(0, Math.ceil(top))
-    updateExternalEditorBounds()
-  })
+  )
 
   ipcMain.handle('external-editor:clear', async () => {
     closeToolbox()
     codeViewSelected = false
     syncExternalScroll()
-    if (!mainWindow) return true
-    try {
-      if (externalEditorView) {
-        mainWindow.contentView.removeChildView(externalEditorView)
-        externalEditorView.webContents.close()
-        externalEditorView = null
-      }
-    } catch {}
+    const editor = externalEditorView
+    externalEditorView = null
     externalEditorInsets = { top: 0, right: 0, bottom: 0, left: 0 }
     externalEditorUrl = null
     if (externalEditorBoundsKeepAliveTimer) {
-      try { clearInterval(externalEditorBoundsKeepAliveTimer) } catch {}
+      clearInterval(externalEditorBoundsKeepAliveTimer)
       externalEditorBoundsKeepAliveTimer = null
+    }
+    if (editor) {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.contentView.removeChildView(editor)
+      if (!editor.webContents.isDestroyed()) editor.webContents.close()
     }
     return true
   })
-  
+
   ipcMain.handle('get-coderpad-scroll-status', getScrollStatus)
   ipcMain.handle('open-coderpad-scroll-settings', async (event) => {
-    if (process.platform !== 'darwin' || (event.sender !== mainWindow?.webContents && event.sender !== toolbox?.webContents)) return
+    if (
+      process.platform !== 'darwin' ||
+      (event.sender !== mainWindow?.webContents && event.sender !== toolbox?.webContents)
+    )
+      return
     if (getScrollStatus() === 'permission') systemPreferences.isTrustedAccessibilityClient(true)
-    await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility')
+    await shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+    )
   })
 
   // 获取当前穿透模式状态
   ipcMain.handle('get-mouse-through-shortcut', () => mouseThroughShortcut)
-  ipcMain.handle('get-mouse-through-mode', () => {
-    console.log('📡 主进程：获取穿透模式状态请求，当前状态:', isMouseThrough)
-    return isMouseThrough
-  })
-  
-  ipcMain.handle('screen-share:get-visible', event => !getScreenShareWindow(event).isContentProtected())
+  ipcMain.handle('get-mouse-through-mode', () => isMouseThrough)
+
+  ipcMain.handle(
+    'screen-share:get-visible',
+    (event) => !getScreenShareWindow(event).isContentProtected()
+  )
   ipcMain.handle('screen-share:set-visible', (event, visible: boolean) => {
     const win = getScreenShareWindow(event)
     if (typeof visible !== 'boolean') throw new TypeError('Expected a boolean')
     if (visible === !win.isContentProtected()) return visible
     // AppKit can leave sharingType stuck at .none after attempting to clear it.
     // Move the live views to a fresh, shareable NSWindow in that direction only.
-    const active = process.platform === 'darwin' && visible && appView
-      ? attachWindow(appView, false, win)
-      : win
+    const active =
+      process.platform === 'darwin' && visible && appView ? attachWindow(appView, false, win) : win
     if (active === win) active.setContentProtection(!visible)
-    if (active.isContentProtected() === visible) throw new Error('Unable to change window capture protection')
+    if (active.isContentProtected() === visible)
+      throw new Error('Unable to change window capture protection')
     if (active === win) syncAppIcon(active)
     return visible
   })
 
   // 透明度相关 IPC 处理器
-  ipcMain.handle('get-opacity', () => {
-    if (mainWindow) {
-      const opacity = mainWindow.getOpacity()
-      console.log('📡 主进程：获取透明度请求，当前透明度:', opacity)
-      return opacity
-    }
-    return 1.0
-  })
-  
+  ipcMain.handle('get-opacity', () => mainWindow?.getOpacity() ?? 1)
+
   ipcMain.handle('set-opacity', (_event, opacity: number) => {
     if (mainWindow) {
       const clampedOpacity = Math.max(0.1, Math.min(1.0, opacity))
       mainWindow.setOpacity(clampedOpacity)
-      console.log('📡 主进程：设置透明度为:', clampedOpacity)
       return clampedOpacity
     }
     return 1.0
@@ -760,7 +879,7 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   // 清理全局快捷键
   globalShortcut.unregisterAll()
-  
+
   if (process.platform !== 'darwin') {
     app.quit()
   }
@@ -772,6 +891,3 @@ app.on('before-quit', () => {
   syncExternalScroll()
   globalShortcut.unregisterAll()
 })
-
-// In this file you can include the rest of your app's specific main process
-// code. You can also put them in separate files and require them here.

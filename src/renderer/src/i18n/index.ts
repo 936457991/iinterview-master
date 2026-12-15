@@ -5,6 +5,12 @@ import LanguageDetector from 'i18next-browser-languagedetector'
 import zhCN from './locales/zh-CN.json'
 import enUS from './locales/en-US.json'
 
+export const languagePreference = 'i18nextLng'
+export const languageOptions = [
+  { value: 'zh-CN', label: '中文' },
+  { value: 'en-US', label: 'English' }
+]
+
 const resources = {
   'zh-CN': {
     translation: zhCN
@@ -21,14 +27,11 @@ i18n
     resources,
     fallbackLng: 'en-US',
     debug: false,
-    
+
     detection: {
-      // 检测顺序：localStorage -> navigator -> fallback
       order: ['localStorage', 'navigator'],
-      // 缓存用户语言选择
       caches: ['localStorage'],
-      // localStorage key
-      lookupLocalStorage: 'i18nextLng'
+      lookupLocalStorage: languagePreference
     },
 
     interpolation: {

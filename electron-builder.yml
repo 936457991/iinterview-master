@@ -6,15 +6,10 @@ directories:
 forceCodeSigning: false
 beforePack: ./scripts/build-windows-wheel.cjs
 files:
-  - '!out/win-wheel/**'
-  - '!scripts/build-windows-wheel.cjs'
-  - '!dist/**'
-  - '!**/.vscode/*'
-  - '!src/*'
-  - '!electron.vite.config.{js,ts,mjs,cjs}'
-  - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
-  - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
-  - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+  - out/main/**/*.js
+  - out/preload/**
+  - out/renderer/**
+  - resources/**
 asarUnpack:
   - out/main/coderpad-scroll.node
   - resources/**
@@ -30,6 +25,8 @@ nsis:
   uninstallDisplayName: ${productName}
   createDesktopShortcut: always
 mac:
+  files:
+    - out/main/coderpad-scroll.node
   icon: build/icon.icns
   identity: null
   entitlementsInherit: build/entitlements.mac.plist

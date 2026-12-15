@@ -1,12 +1,19 @@
 import { type BaseWindow, type WebContentsView, systemPreferences } from 'electron'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
 import { startWindowsWheel } from './windows-wheel'
 
 type ScrollWindow = BaseWindow & { webContents: Electron.WebContents }
 type ScrollStatus = 'idle' | 'ready' | 'permission' | 'unavailable'
 interface MacWheel {
-  start(handle: Buffer, x: number, y: number, width: number, height: number,
-    callback: (x: number, y: number, dx: number, dy: number) => void): boolean
+  start(
+    handle: Buffer,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    callback: (x: number, y: number, dx: number, dy: number) => void
+  ): boolean
   stop(): void
 }
 
@@ -34,24 +41,53 @@ function stop(): void {
   }
 }
 
-export function syncCoderPadScroll(win: ScrollWindow | null, view: WebContentsView | null, through: boolean): void {
+export function syncCoderPadScroll(
+  win: ScrollWindow | null,
+  view: WebContentsView | null,
+  through: boolean
+): void {
   const mac = process.platform === 'darwin'
   if (!mac && process.platform !== 'win32') return
   const wc = view?.webContents
   const url = wc && !wc.isDestroyed() ? URL.parse(wc.getURL()) : null
-  const eligible = win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() &&
-    wc && url?.protocol === 'https:' && /(^|\.)coderpad\.io$/.test(url.hostname) && !wc.isLoadingMainFrame()
+  const eligible =
+    win &&
+    !win.isDestroyed() &&
+    win.isVisible() &&
+    !win.isMinimized() &&
+    wc &&
+    url?.protocol === 'https:' &&
+    /(^|\.)coderpad\.io$/.test(url.hostname) &&
+    !wc.isLoadingMainFrame()
   if (!eligible || !through) {
     stop()
-    if (!mac || !eligible || status !== 'permission' || systemPreferences.isTrustedAccessibilityClient(false)) publish(win, 'idle')
+    if (
+      !mac ||
+      !eligible ||
+      status !== 'permission' ||
+      systemPreferences.isTrustedAccessibilityClient(false)
+    )
+      publish(win, 'idle')
     return
   }
-  if (mac && status === 'permission' && !systemPreferences.isTrustedAccessibilityClient(false)) return
+  if (mac && status === 'permission' && !systemPreferences.isTrustedAccessibilityClient(false))
+    return
   const bounds = view!.getBounds()
-  if (!bounds.width || !bounds.height) { stop(); publish(win, 'idle'); return }
+  if (!bounds.width || !bounds.height) {
+    stop()
+    publish(win, 'idle')
+    return
+  }
   const prior = session?.bounds
-  if (session?.contents === wc && prior && prior.x === bounds.x && prior.y === bounds.y &&
-      prior.width === bounds.width && prior.height === bounds.height) return
+  if (
+    session?.contents === wc &&
+    prior &&
+    prior.x === bounds.x &&
+    prior.y === bounds.y &&
+    prior.width === bounds.width &&
+    prior.height === bounds.height
+  )
+    return
   if (session?.contents === wc && windowsWheel) {
     session.bounds = bounds
     windowsWheel.updateBounds(bounds)
@@ -63,30 +99,50 @@ export function syncCoderPadScroll(win: ScrollWindow | null, view: WebContentsVi
   try {
     wc.debugger.attach()
     session = current
-    const failed = () => {
+    const failed = (): void => {
       if (session !== current) return
       stop()
       publish(win, 'unavailable')
     }
     wc.debugger.once('detach', failed)
-    const wheel = (x: number, y: number, deltaX: number, deltaY: number) => {
+    const wheel = (x: number, y: number, deltaX: number, deltaY: number): void => {
       if (session !== current) return
-      wc.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY })
+      wc.debugger
+        .sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX, deltaY })
         .catch(failed)
     }
     if (!mac) {
-      windowsWheel = startWindowsWheel(win.getNativeWindowHandle(), bounds, wheel,
-        () => { if (session === current) publish(win, 'ready') }, failed)
+      windowsWheel = startWindowsWheel(
+        win.getNativeWindowHandle(),
+        bounds,
+        wheel,
+        () => {
+          if (session === current) publish(win, 'ready')
+        },
+        failed
+      )
       return
     }
 
-    native ??= require(join(__dirname, 'coderpad-scroll.node')) as MacWheel
-    if (native.start(win.getNativeWindowHandle(), bounds.x, bounds.y, bounds.width, bounds.height, wheel)) {
+    native ??= createRequire(__filename)(join(__dirname, 'coderpad-scroll.node')) as MacWheel
+    if (
+      native.start(
+        win.getNativeWindowHandle(),
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        wheel
+      )
+    ) {
       publish(win, 'ready')
       return
     }
     stop()
-    publish(win, systemPreferences.isTrustedAccessibilityClient(false) ? 'unavailable' : 'permission')
+    publish(
+      win,
+      systemPreferences.isTrustedAccessibilityClient(false) ? 'unavailable' : 'permission'
+    )
   } catch (error) {
     stop()
     console.warn('CoderPad wheel routing unavailable', error)

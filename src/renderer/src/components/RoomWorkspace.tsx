@@ -1,278 +1,513 @@
-import { useContext, useEffect, useRef, useState } from 'react';
-import { Button, Card, Layout, Space } from 'antd';
-import { LogoutOutlined, CodeOutlined, FileTextOutlined, GlobalOutlined, ToolOutlined } from '@ant-design/icons';
-import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router-dom';
-import { roomsAPI } from '../services/api';
-import { useAuth } from '../contexts/AuthContext';
-import { MouseThroughContext } from './AppTooltip';
-import { RoomCopyButton } from './RoomCopyButton';
+import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { Button, Popover, Spin } from 'antd'
+import {
+  LogoutOutlined,
+  CodeOutlined,
+  FileTextOutlined,
+  ExportOutlined,
+  EditOutlined,
+  ToolOutlined,
+  ArrowUpOutlined,
+  ArrowDownOutlined,
+  VerticalAlignTopOutlined
+} from '@ant-design/icons'
+import { useTranslation } from 'react-i18next'
+import { useParams } from 'react-router-dom'
+import { roomsAPI, type RoomData } from '../services/api'
+import { useAuth } from '../contexts/useAuth'
+import { MouseThroughContext } from '../contexts/MouseThroughContext'
+import { AppearanceSettings } from '../contexts/Appearance'
+import { RoomCopyButton } from './RoomCopyButton'
 
-interface RoomData {
-  id: string;
-  coderpadUrl?: string;
-  coderpadExpiresAt?: string;
-  systemDesignUrl?: string;
-  roomCode?: string;
-  name?: string;
-  status?: string;
-  updatedAt?: string;
-  createdAt?: string;
-}
+const RoomEditor = lazy(() => import('./RoomEditor'))
+const scrollActions = ['top', 'up', 'down'] as const
+type ScrollAction = (typeof scrollActions)[number]
+const scrollHoverMs = 1000
 
-const scrollActions = ['top', 'up', 'down'] as const;
-type ScrollAction = (typeof scrollActions)[number];
-const scrollHoverMs = 1000;
+function HoverScrollControls(): React.JSX.Element[] {
+  const { t } = useTranslation()
+  const mouseThrough = useContext(MouseThroughContext)
+  const [pending, setPending] = useState<ScrollAction | null>(null)
+  const inFlight = useRef(false)
 
-function HoverScrollControls() {
-  const { t } = useTranslation();
-  const mouseThrough = useContext(MouseThroughContext);
-  const [pending, setPending] = useState<ScrollAction | null>(null);
-  const inFlight = useRef(false);
-
-  function cancel() {
-    setPending(null);
+  function cancel(): void {
+    setPending(null)
   }
 
   // Both pointer events and click-through polling feed the same hover timer.
   useEffect(() => {
-    if (!pending) return;
+    if (!pending) return
     const timer = setInterval(() => {
-      if (inFlight.current) return;
-      inFlight.current = true;
-      void window.electron.ipcRenderer.invoke('external-editor:scroll', pending)
+      if (inFlight.current) return
+      inFlight.current = true
+      void window.electron.ipcRenderer
+        .invoke('external-editor:scroll', pending)
         .catch(() => {})
-        .finally(() => { inFlight.current = false; });
-      if (pending === 'top') cancel();
-    }, scrollHoverMs);
-    return () => clearInterval(timer);
-  }, [pending]);
+        .finally(() => {
+          inFlight.current = false
+        })
+      if (pending === 'top') cancel()
+    }, scrollHoverMs)
+    return () => clearInterval(timer)
+  }, [pending])
 
   useEffect(() => {
-    cancel();
+    cancel()
     if (!mouseThrough) {
-      window.addEventListener('blur', cancel);
-      return () => window.removeEventListener('blur', cancel);
+      window.addEventListener('blur', cancel)
+      return () => window.removeEventListener('blur', cancel)
     }
 
     // A click-through window receives no DOM pointer events, including leave.
-    let disposed = false;
-    let pollTimer: ReturnType<typeof setTimeout>;
-    let hovered: ScrollAction | undefined;
-    async function poll() {
-      const ipc = window.electron.ipcRenderer;
-      const point = await ipc.invoke('external-editor:hover-point').catch(() => null);
-      if (disposed) return;
-      const button = point && document.elementFromPoint(point.x, point.y)?.closest('[data-scroll-action]');
-      const action = scrollActions.find(item => item === button?.getAttribute('data-scroll-action'));
+    let disposed = false
+    let pollTimer: ReturnType<typeof setTimeout>
+    let hovered: ScrollAction | undefined
+    async function poll(): Promise<void> {
+      const ipc = window.electron.ipcRenderer
+      const point = await ipc.invoke('external-editor:hover-point').catch(() => null)
+      if (disposed) return
+      const button =
+        point && document.elementFromPoint(point.x, point.y)?.closest('[data-scroll-action]')
+      const action = scrollActions.find(
+        (item) => item === button?.getAttribute('data-scroll-action')
+      )
       if (action !== hovered) {
-        hovered = action;
-        setPending(action ?? null);
+        hovered = action
+        setPending(action ?? null)
       }
-      pollTimer = setTimeout(poll, 50);
+      pollTimer = setTimeout(poll, 50)
     }
-    void poll();
+    void poll()
     return () => {
-      disposed = true;
-      clearTimeout(pollTimer);
-    };
-  }, [mouseThrough]);
+      disposed = true
+      clearTimeout(pollTimer)
+    }
+  }, [mouseThrough])
 
-  return scrollActions.map(action => (
-    <Button key={action} className="hover-scroll-button" data-scroll-action={action} aria-description={t(action === 'top' ? 'room.scroll.hover' : 'room.scroll.repeat')}
-      onPointerEnter={event => {
-        if (event.pointerType !== 'mouse' || mouseThrough) return;
-        setPending(action);
+  return scrollActions.map((action) => (
+    <Button
+      key={action}
+      type="text"
+      className="hover-scroll-button"
+      aria-label={t(`room.scroll.${action}`)}
+      data-scroll-action={action}
+      data-pending={pending === action || undefined}
+      aria-description={t(action === 'top' ? 'room.scroll.hover' : 'room.scroll.repeat')}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'mouse' || mouseThrough) return
+        setPending(action)
       }}
       onPointerLeave={mouseThrough ? undefined : cancel}
-      onPointerCancel={mouseThrough ? undefined : cancel}>
+      onPointerCancel={mouseThrough ? undefined : cancel}
+    >
+      {action === 'top' ? (
+        <VerticalAlignTopOutlined />
+      ) : action === 'up' ? (
+        <ArrowUpOutlined />
+      ) : (
+        <ArrowDownOutlined />
+      )}
       <span>{t(`room.scroll.${action}`)}</span>
       {pending === action && (
-        <span className="hover-scroll-progress" aria-hidden="true"
-          style={{ animationDuration: `${scrollHoverMs}ms`, animationIterationCount: action === 'top' ? 1 : 'infinite' }} />
+        <span
+          className="hover-scroll-progress"
+          aria-hidden="true"
+          style={{
+            animationDuration: `${scrollHoverMs}ms`,
+            animationIterationCount: action === 'top' ? 1 : 'infinite'
+          }}
+        />
       )}
     </Button>
-  ));
+  ))
 }
 
-function usableLink(value?: string) {
-  if (!value) return undefined;
+function usableLink(value?: string | null): string | undefined {
+  if (!value) return undefined
   try {
-    const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined;
+    const url = new URL(value)
+    if (!isElectron && url.origin === location.origin && url.pathname === location.pathname)
+      return undefined
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : undefined
   } catch {
-    return undefined;
+    return undefined
   }
 }
 
-function lastUpdated(room: RoomData) {
-  return Date.parse(room.updatedAt || room.createdAt || '') || 0;
+function lastUpdated(room: RoomData): number {
+  return Date.parse(room.updatedAt || room.createdAt || '') || 0
 }
 
-export default function RoomWorkspace() {
-  const { roomId } = useParams<{ roomId: string }>();
-  const { t } = useTranslation();
-  const { logout } = useAuth();
-  const [rooms, setRooms] = useState<RoomData[] | null>(null);
-  const [selectedId, setSelectedId] = useState(roomId);
-  const [failed, setFailed] = useState(false);
+const isElectron = Boolean(window.electron?.ipcRenderer)
+
+function validCode(room: RoomData): boolean {
+  return !room.coderpadExpiresAt || Date.parse(room.coderpadExpiresAt) > Date.now()
+}
+
+export default function RoomWorkspace(): React.JSX.Element {
+  const { roomId } = useParams<{ roomId: string }>()
+  const { t } = useTranslation()
+  const { user } = useAuth()
+  const [assigned, setAssigned] = useState<RoomData[] | null>(null)
+  const [editing, setEditing] = useState<RoomData | null>(null)
+  const [selectedId, setSelectedId] = useState(roomId)
+  const [failed, setFailed] = useState(false)
 
   useEffect(() => {
-    const controller = new AbortController();
-    let timeout: ReturnType<typeof setTimeout>;
-    async function refresh() {
+    if (editing) return
+    const controller = new AbortController()
+    let timeout: ReturnType<typeof setTimeout>
+    async function refresh(): Promise<void> {
       try {
-        const { data } = await roomsAPI.getMyRooms(undefined, controller.signal);
-        if (controller.signal.aborted) return;
-        const now = Date.now();
-        const available = (data as RoomData[])
-          .filter(room => room.id && (!room.status || room.status === 'normal'))
-          .map(room => ({
-            ...room,
-            coderpadUrl: room.coderpadExpiresAt && Date.parse(room.coderpadExpiresAt) <= now
-              ? undefined : usableLink(room.coderpadUrl),
-            systemDesignUrl: usableLink(room.systemDesignUrl),
-          }))
-          .filter(room => room.coderpadUrl || room.systemDesignUrl)
-          .sort((a, b) => lastUpdated(b) - lastUpdated(a));
-        setRooms(available);
-        // Keep an open editor stable when another assignment is updated.
-        setSelectedId(id => available.some(room => room.id === id) ? id : available[0]?.id);
-        setFailed(false);
+        const { data } = await roomsAPI.getMyRooms(controller.signal)
+        if (controller.signal.aborted) return
+        setAssigned(
+          data
+            .filter((room) => room.id && (!room.status || room.status === 'normal'))
+            .sort((a, b) => lastUpdated(b) - lastUpdated(a))
+        )
+        setFailed(false)
       } catch (error) {
-        if (controller.signal.aborted) return;
-        const status = (error as { response?: { status?: number } }).response?.status;
-        if (status === 403) setRooms([]);
-        setFailed(true);
+        if (controller.signal.aborted) return
+        if ((error as { response?: { status?: number } }).response?.status === 403) setAssigned([])
+        setFailed(true)
       }
-      if (!controller.signal.aborted) timeout = setTimeout(refresh, 3000);
+      if (!controller.signal.aborted) timeout = setTimeout(refresh, 3000)
     }
-    void refresh();
+    void refresh()
     return () => {
-      controller.abort();
-      clearTimeout(timeout);
-    };
-  }, []);
+      controller.abort()
+      clearTimeout(timeout)
+    }
+  }, [editing])
 
-  const currentRoom = rooms?.find(room => room.id === selectedId);
-  if (!rooms && !failed) return <div>{t('common.loading')}</div>;
-  if (!currentRoom) {
-    return (
-      <Layout style={{ minHeight: '100%', padding: 24 }}>
-        <Card style={{ margin: 'auto', textAlign: 'center' }}>
-          <p role="status">{t(failed ? 'room.retrying' : 'room.waitingForLink')}</p>
-          <Button icon={<LogoutOutlined />} onClick={logout}>{t('auth.logout')}</Button>
-        </Card>
-      </Layout>
-    );
+  // Preserve original settings for editing. Only validated, unexpired links can be opened.
+  const rooms = assigned
+    ?.map((room) => ({
+      ...room,
+      editable:
+        user?.role === 'admin' ||
+        room.members?.some((member) => member.role === 'admin' && member.user.id === user?.id),
+      coderpadUrl: validCode(room) ? usableLink(room.coderpadUrl) : undefined,
+      systemDesignUrl: usableLink(room.systemDesignUrl)
+    }))
+    .filter((room) => room.coderpadUrl || room.systemDesignUrl || room.editable)
+  const currentRoom =
+    rooms?.find((room) => room.id === selectedId) ??
+    rooms?.find((room) => room.coderpadUrl || room.systemDesignUrl) ??
+    rooms?.[0]
+  const original = assigned?.find((room) => room.id === currentRoom?.id)
+
+  // Expire locally even while polling is paused for the editor.
+  const deadline = Math.min(
+    ...(rooms?.flatMap((room) =>
+      room.coderpadUrl && room.coderpadExpiresAt ? [Date.parse(room.coderpadExpiresAt)] : []
+    ) ?? [])
+  )
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return
+    const timer = window.setTimeout(
+      () => setAssigned((previous) => previous?.slice() ?? null),
+      Math.min(2147483647, Math.max(0, deadline - Date.now()))
+    )
+    return () => window.clearTimeout(timer)
+  }, [deadline, assigned])
+
+  function saved(updated: RoomData): void {
+    setAssigned(
+      (previous) =>
+        previous?.map((room) => (room.id === updated.id ? { ...room, ...updated } : room)) ?? null
+    )
+    setEditing(null)
   }
 
+  const currentId = currentRoom?.id
+  // Keep an open editor stable when a different assignment is updated.
+  useEffect(() => {
+    if (currentId) setSelectedId(currentId)
+  }, [currentId])
+
   return (
-    <WorkspaceView key={currentRoom.id} currentRoom={currentRoom}>
+    <WorkspaceView
+      key={currentRoom?.id}
+      currentRoom={currentRoom}
+      failed={failed}
+      loading={!rooms && !failed}
+      onEdit={currentRoom?.editable && original ? () => setEditing(original) : undefined}
+      editing={editing}
+      onClose={() => setEditing(null)}
+      onSaved={saved}
+    >
       {rooms && rooms.length > 1 && (
-        <select className="workspace-selector" aria-label={t('room.switchWorkspace')}
-          value={currentRoom.id} onChange={event => setSelectedId(event.target.value)}>
-          {rooms.map(room => (
-            <option key={room.id} value={room.id}>{room.name || room.roomCode || room.id}</option>
+        <select
+          className="workspace-selector"
+          aria-label={t('room.switchWorkspace')}
+          value={currentRoom?.id}
+          onChange={(event) => setSelectedId(event.target.value)}
+        >
+          {rooms.map((room) => (
+            <option key={room.id} value={room.id}>
+              {room.name || room.roomCode || room.id}
+            </option>
           ))}
         </select>
       )}
     </WorkspaceView>
-  );
+  )
 }
 
-function WorkspaceView({ currentRoom, children }: React.PropsWithChildren<{ currentRoom: RoomData }>) {
-  const { t } = useTranslation();
-  const { logout } = useAuth();
-  const isElectron = Boolean(window.electron?.ipcRenderer);
-  const [preferredView, setPreferredView] = useState<'code' | 'systemDesign'>('code');
-  const scrollBarRef = useRef<HTMLDivElement>(null);
-  const externalToolbarRef = useRef<HTMLDivElement>(null);
-  const designView = Boolean(currentRoom.systemDesignUrl && (preferredView === 'systemDesign' || !currentRoom.coderpadUrl));
-  const viewMode = designView ? 'systemDesign' : 'code';
-  const externalViewUrl = designView ? currentRoom.systemDesignUrl : currentRoom.coderpadUrl;
-  const [showToolbox, setShowToolbox] = useState(false);
+interface WorkspaceProps {
+  currentRoom?: RoomData
+  loading: boolean
+  failed: boolean
+  onEdit?: () => void
+  editing: RoomData | null
+  onClose: () => void
+  onSaved: (updated: RoomData) => void
+}
+
+type WorkspaceMode = 'code' | 'systemDesign'
+const switchCooldownSeconds = 2
+
+function WorkspaceView({
+  currentRoom,
+  children,
+  loading,
+  failed,
+  onEdit,
+  editing,
+  onClose,
+  onSaved
+}: React.PropsWithChildren<WorkspaceProps>): React.JSX.Element {
+  const { t } = useTranslation()
+  const { logout } = useAuth()
+  const [preferredView, setPreferredView] = useState<WorkspaceMode>('code')
+  const [switchSeconds, setSwitchSeconds] = useState(0)
+  const switchDeadline = useRef(0)
+  const scrollBarRef = useRef<HTMLDivElement>(null)
+  const externalToolbarRef = useRef<HTMLDivElement>(null)
+  const designView = Boolean(
+    currentRoom?.systemDesignUrl && (preferredView === 'systemDesign' || !currentRoom.coderpadUrl)
+  )
+  const viewMode = designView ? 'systemDesign' : 'code'
+  const externalViewUrl = designView ? currentRoom?.systemDesignUrl : currentRoom?.coderpadUrl
+  const [showToolbox, setShowToolbox] = useState(false)
+
+  function switchView(next: WorkspaceMode): void {
+    const now = performance.now()
+    if (now < switchDeadline.current) return
+    // Selecting the current fallback pins it without starting a new countdown.
+    setPreferredView(next)
+    if (next === viewMode) return
+    switchDeadline.current = now + switchCooldownSeconds * 1000
+    setSwitchSeconds(switchCooldownSeconds)
+  }
+
+  // Anchor each tick to the click so a slow render doesn't extend the lock.
   useEffect(() => {
-    if (!isElectron) return;
-    const saved = localStorage.getItem('window-opacity');
-    if (saved && Number.isFinite(Number(saved))) void window.api.setOpacity(Number(saved));
-    const listener = (_event: unknown, open: boolean) => setShowToolbox(open);
-    return window.electron.ipcRenderer.on('toolbox:changed', listener);
-  }, [isElectron]);
+    if (!switchSeconds) return
+    const nextTick = switchDeadline.current - (switchSeconds - 1) * 1000
+    const timer = window.setTimeout(
+      () => setSwitchSeconds(switchSeconds - 1),
+      Math.max(0, Math.ceil(nextTick - performance.now()))
+    )
+    return () => window.clearTimeout(timer)
+  }, [switchSeconds])
+
+  const countdown =
+    switchSeconds > 0 ? <span className="switch-countdown">{switchSeconds}s</span> : null
 
   useEffect(() => {
-    if (!isElectron && externalViewUrl) window.location.replace(externalViewUrl);
-  }, [isElectron, externalViewUrl]);
+    if (!isElectron) return
+    const saved = localStorage.getItem('window-opacity')
+    if (saved && Number.isFinite(Number(saved))) void window.api.setOpacity(Number(saved))
+    const listener = (_event: unknown, open: boolean): void => setShowToolbox(open)
+    return window.electron.ipcRenderer.on('toolbox:changed', listener)
+  }, [])
 
   // Reserve space for both toolbars around the embedded native view.
   useEffect(() => {
-    if (!isElectron || !window.electron?.ipcRenderer) return;
-    const ipc = window.electron.ipcRenderer;
-    const toolbar = externalToolbarRef.current;
-    const scrollBar = scrollBarRef.current;
+    if (!isElectron || !window.electron?.ipcRenderer) return
+    const ipc = window.electron.ipcRenderer
+    const toolbar = externalToolbarRef.current
+    const scrollBar = scrollBarRef.current
     if (!externalViewUrl || !toolbar || !scrollBar) {
-      ipc.invoke('external-editor:clear').catch(() => {});
-      return;
+      ipc.invoke('external-editor:clear').catch(() => {})
+      return
     }
 
-    let top = Math.ceil(toolbar.getBoundingClientRect().bottom);
-    let bottom = Math.ceil(scrollBar.getBoundingClientRect().height);
-    ipc.invoke('external-editor:set', { url: externalViewUrl, viewMode, top, bottom }).catch(() => {});
+    let top = Math.ceil(toolbar.getBoundingClientRect().bottom)
+    let bottom = Math.ceil(scrollBar.getBoundingClientRect().height)
+    ipc
+      .invoke('external-editor:set', { url: externalViewUrl, viewMode, top, bottom })
+      .catch(() => {})
     const observer = new ResizeObserver(() => {
-      const height = Math.ceil(toolbar.getBoundingClientRect().bottom);
-      const footerHeight = Math.ceil(scrollBar.getBoundingClientRect().height);
-      if (height === top && footerHeight === bottom) return;
-      bottom = footerHeight;
-      top = height;
-      ipc.invoke('external-editor:toolbar-height', { url: externalViewUrl, top, bottom }).catch(() => {});
-    });
-    observer.observe(toolbar);
-    observer.observe(scrollBar);
-    return () => observer.disconnect();
-  }, [isElectron, externalViewUrl, viewMode]);
+      const height = Math.ceil(toolbar.getBoundingClientRect().bottom)
+      const footerHeight = Math.ceil(scrollBar.getBoundingClientRect().height)
+      if (height === top && footerHeight === bottom) return
+      bottom = footerHeight
+      top = height
+      ipc
+        .invoke('external-editor:toolbar-height', { url: externalViewUrl, top, bottom })
+        .catch(() => {})
+    })
+    observer.observe(toolbar)
+    observer.observe(scrollBar)
+    return () => observer.disconnect()
+  }, [externalViewUrl, viewMode])
 
-  // 组件卸载时清理 BrowserView
   useEffect(() => {
-    if (!isElectron || !window.electron?.ipcRenderer) return;
+    if (isElectron && externalViewUrl) {
+      void window.electron.ipcRenderer.invoke('external-editor:editing', Boolean(editing))
+    }
+  }, [editing, externalViewUrl])
+
+  // Release the native editor when the workspace unmounts.
+  useEffect(() => {
+    if (!isElectron || !window.electron?.ipcRenderer) return
     return () => {
-      window.electron.ipcRenderer.invoke('external-editor:clear').catch(() => {});
-    };
-  }, [isElectron]);
+      window.electron.ipcRenderer.invoke('external-editor:clear').catch(() => {})
+    }
+  }, [])
 
-  const signOut = (
-    <Button size="small" icon={<LogoutOutlined />} onClick={logout}>{t('auth.logout')}</Button>
-  );
-  const switchView = currentRoom.coderpadUrl && currentRoom.systemDesignUrl && (
-    <Button size="small" className="view-switch" icon={designView ? <CodeOutlined /> : <FileTextOutlined />}
-      onClick={() => setPreferredView(designView ? 'code' : 'systemDesign')}>
-      {t(designView ? 'room.switchToCode' : 'room.switchToSystemDesign')}
-    </Button>
-  );
-  const roomCode = currentRoom.roomCode && (
-    <Space size={4}>
-      <span>{t('room.roomCode')}</span>
-      <RoomCopyButton key={currentRoom.roomCode} roomCode={currentRoom.roomCode} text={currentRoom.roomCode}
-        label={t('room.copyRoomCode', { code: currentRoom.roomCode })}
-        success={t('room.roomCodeCopied')} failure={t('editor.copyFailed', { roomCode: currentRoom.roomCode })} />
-    </Space>
-  );
-  const openLink = externalViewUrl && (
-    <Button size="small" type="primary" icon={<GlobalOutlined />}
-      onClick={() => window.open(externalViewUrl, '_blank', 'noopener,noreferrer')}>{t('room.enterWebVersion')}</Button>
-  );
-
-  if (!isElectron) return <div>{t('common.loading')}</div>;
-
+  const roomCode = currentRoom?.roomCode
+  const openCurrentLink = (): void => {
+    if (!externalViewUrl || !currentRoom || (!designView && !validCode(currentRoom))) return
+    window.open(externalViewUrl, '_blank', 'noopener,noreferrer')
+  }
+  const nativeToolbox = isElectron && Boolean(externalViewUrl)
+  const toolboxButton = (
+    <Button
+      type="text"
+      icon={<ToolOutlined />}
+      aria-label={t('toolbox.title')}
+      title={t('toolbox.title')}
+      aria-expanded={showToolbox}
+      onClick={
+        nativeToolbox ? () => void window.electron.ipcRenderer.invoke('toolbox:toggle') : undefined
+      }
+    />
+  )
+  const openLabel = t(isElectron ? 'room.enterWebVersion' : 'room.openNewTab')
   return (
-    <Layout style={{ height: '100%' }}>
-      <div ref={externalToolbarRef} className="external-toolbar">
-        <div className="toolbar-actions">{children}{switchView}{roomCode}{openLink}{signOut}</div>
-        <Button size="small" icon={<ToolOutlined />} aria-label={t('toolbox.title')}
-          aria-expanded={showToolbox} onClick={() => void window.electron.ipcRenderer.invoke('toolbox:toggle')} />
-      </div>
-      <div ref={scrollBarRef} className="room-scroll-bar">
-        <HoverScrollControls key={externalViewUrl} />
-      </div>
-    </Layout>
-  );
+    <main className={isElectron ? 'workspace desktop' : 'workspace web'}>
+      <header ref={externalToolbarRef} className="external-toolbar">
+        {!isElectron && <strong className="web-brand">{t('header.title')}</strong>}
+        <div className="toolbar-primary">
+          {externalViewUrl && currentRoom && (
+            <nav className="view-switch" aria-label={t('room.switchWorkspace')}>
+              {currentRoom.coderpadUrl && (
+                <Button
+                  type="text"
+                  data-request-action
+                  icon={designView && countdown ? countdown : <CodeOutlined />}
+                  aria-pressed={!designView}
+                  disabled={designView && switchSeconds > 0}
+                  onClick={() => switchView('code')}
+                >
+                  {t('room.code')}
+                </Button>
+              )}
+              {currentRoom.systemDesignUrl && (
+                <Button
+                  type="text"
+                  data-request-action
+                  icon={!designView && countdown ? countdown : <FileTextOutlined />}
+                  aria-pressed={designView}
+                  disabled={!designView && switchSeconds > 0}
+                  onClick={() => switchView('systemDesign')}
+                >
+                  {t('room.systemDesign')}
+                </Button>
+              )}
+            </nav>
+          )}
+
+          <Button
+            key={externalViewUrl}
+            className="open-link"
+            type="primary"
+            icon={<ExportOutlined />}
+            disabled={!externalViewUrl}
+            aria-label={openLabel}
+            title={openLabel}
+            onClick={openCurrentLink}
+          >
+            {openLabel}
+          </Button>
+        </div>
+        <div className="toolbar-actions">
+          {children}
+          {roomCode && <RoomCopyButton key={roomCode} roomCode={roomCode} />}
+          {onEdit && (
+            <Button
+              type="text"
+              className="edit-room"
+              icon={<EditOutlined />}
+              aria-label={t('room.editTitle')}
+              title={t('room.editTitle')}
+              onClick={onEdit}
+            >
+              {t('common.edit')}
+            </Button>
+          )}
+          {nativeToolbox ? (
+            toolboxButton
+          ) : (
+            <Popover
+              trigger="click"
+              placement="bottomRight"
+              content={
+                <div className="workspace-settings">
+                  <AppearanceSettings />
+                </div>
+              }
+              open={showToolbox}
+              onOpenChange={setShowToolbox}
+            >
+              {toolboxButton}
+            </Popover>
+          )}
+          <Button
+            type="text"
+            className="sign-out"
+            icon={<LogoutOutlined />}
+            aria-label={t('auth.logout')}
+            title={t('auth.logout')}
+            onClick={logout}
+          >
+            {t('auth.logout')}
+          </Button>
+        </div>
+      </header>
+      {!externalViewUrl ? (
+        <section className="status-screen" role="status">
+          <Spin />
+          {t(loading ? 'common.loading' : failed ? 'room.retrying' : 'room.waitingForLink')}
+        </section>
+      ) : isElectron ? (
+        <footer ref={scrollBarRef} className="room-scroll-bar">
+          <HoverScrollControls key={externalViewUrl} />
+        </footer>
+      ) : (
+        <iframe
+          className="web-editor"
+          key={externalViewUrl}
+          src={externalViewUrl}
+          title={t(designView ? 'room.systemDesign' : 'room.code')}
+          referrerPolicy="no-referrer"
+          sandbox={
+            new URL(externalViewUrl).origin === location.origin
+              ? 'allow-scripts allow-forms'
+              : 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals'
+          }
+        />
+      )}
+      {editing && (
+        <Suspense fallback={<Spin fullscreen tip={t('common.loading')} />}>
+          <RoomEditor room={editing} onClose={onClose} onSaved={onSaved} />
+        </Suspense>
+      )}
+    </main>
+  )
 }

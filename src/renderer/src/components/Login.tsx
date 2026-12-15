@@ -1,153 +1,136 @@
-import React, { useEffect } from 'react';
-import { Form, Input, Button, Card, Typography, Space, Dropdown, Checkbox } from 'antd';
-import { UserOutlined, LockOutlined, GlobalOutlined } from '@ant-design/icons';
-import { useAuth } from '../contexts/AuthContext';
-import { useTranslation } from 'react-i18next';
-
-import { useRequestGuard } from '../hooks/useActionGuard';
-
-const { Title, Text } = Typography;
+import React, { useEffect } from 'react'
+import { Form, Input, Button, Dropdown, Checkbox } from 'antd'
+import { UserOutlined, LockOutlined, GlobalOutlined } from '@ant-design/icons'
+import { useAuth } from '../contexts/useAuth'
+import { useTranslation } from 'react-i18next'
+import { languageOptions } from '../i18n'
+import { useRequestGuard } from '../hooks/useActionGuard'
 
 const Login: React.FC = () => {
-  const { login, loginLoading } = useAuth();
-  const { run } = useRequestGuard();
-  const { t, i18n } = useTranslation();
-  const [form] = Form.useForm();
-
-  const changeLanguage = (lang: string) => {
-    i18n.changeLanguage(lang);
-  };
+  const { login, loginLoading } = useAuth()
+  const { run } = useRequestGuard()
+  const { t, i18n } = useTranslation()
+  const [form] = Form.useForm()
 
   // 组件加载时从localStorage读取保存的账号密码
   useEffect(() => {
-    const savedCredentials = localStorage.getItem('electron_saved_credentials');
+    const savedCredentials = localStorage.getItem('electron_saved_credentials')
     if (savedCredentials) {
       try {
-        const { username, password, remember } = JSON.parse(savedCredentials);
+        const { username, password, remember } = JSON.parse(savedCredentials)
         if (remember) {
           form.setFieldsValue({
             username,
             password,
             remember: true
-          });
+          })
         }
       } catch (error) {
-        console.error('Failed to parse saved credentials:', error);
+        console.error('Failed to parse saved credentials:', error)
       }
     }
-  }, [form]);
+  }, [form])
 
-  const onLogin = async (values: { username: string; password: string; remember?: boolean }) => {
-    const { username, password, remember } = values;
+  const onLogin = async (values: {
+    username: string
+    password: string
+    remember?: boolean
+  }): Promise<boolean> => {
+    const { username, password, remember } = values
 
     // 处理记住密码
     if (remember) {
-      localStorage.setItem('electron_saved_credentials', JSON.stringify({
-        username,
-        password,
-        remember: true
-      }));
+      localStorage.setItem(
+        'electron_saved_credentials',
+        JSON.stringify({
+          username,
+          password,
+          remember: true
+        })
+      )
     } else {
-      localStorage.removeItem('electron_saved_credentials');
+      localStorage.removeItem('electron_saved_credentials')
     }
 
-    return login({ username, password });
-  };
+    return login({ username, password })
+  }
 
   return (
-    <div className="login-screen" style={{
-      minHeight: '100%', boxSizing: 'border-box',
-      display: 'flex',
-      justifyContent: 'center',
-      alignItems: 'center',
-      background: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
-    }}>
-      <Card className="login-card"
-        style={{
-          width: 400,
-          boxShadow: '0 8px 32px rgba(0, 0, 0, 0.1)',
-          borderRadius: 12,
-        }}
-      >
-        <Space direction="vertical" size="large" style={{ width: '100%' }}>
-          <div className="login-heading" style={{ textAlign: 'center', position: 'relative' }}>
-            <div className="login-language" style={{ position: 'absolute', top: 0, right: 0 }}>
-              <Dropdown
-                menu={{
-                  items: [
-                    {
-                      key: 'zh-CN',
-                      label: t('settings.chinese'),
-                      onClick: () => changeLanguage('zh-CN'),
-                    },
-                    {
-                      key: 'en-US',
-                      label: t('settings.english'),
-                      onClick: () => changeLanguage('en-US'),
-                    },
-                  ]
-                }}
-              >
-                <Button icon={<GlobalOutlined />} size="small">
-                  {i18n.language === 'zh-CN' ? '中文' : 'English'}
-                </Button>
-              </Dropdown>
-            </div>
-            <Title level={2} style={{ margin: 0, color: '#1890ff' }}>
-              {t('header.title')}
-            </Title>
-            <Text type="secondary">{t('auth.subtitle')}</Text>
-          </div>
-
-          <Form
-            name="login"
-            form={form}
-            onFinish={values => run('login', () => onLogin(values))}
-            autoComplete="off"
-            layout="vertical"
+    <main className="login-screen">
+      <section className="login-card">
+        <header className="login-controls">
+          <h1>
+            <svg className="login-mark" viewBox="0 0 32 32" aria-hidden="true">
+              <path
+                d="m8 10 6 6-6 6m9 0h7"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.4"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            {t('header.title')}
+          </h1>
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              selectedKeys: [i18n.resolvedLanguage ?? 'en-US'],
+              items: languageOptions.map(({ value, label }) => ({ key: value, label })),
+              onClick: ({ key }) => void i18n.changeLanguage(key)
+            }}
           >
-            <Form.Item
-              name="username"
-              rules={[{ required: true, message: t('auth.pleaseEnterUsername') }]}
-            >
-              <Input
-                prefix={<UserOutlined />}
-                placeholder={t('auth.username')}
-                size="large"
-              />
-            </Form.Item>
+            <Button type="text" icon={<GlobalOutlined />} aria-label={t('settings.language')}>
+              {languageOptions.find(({ value }) => value === i18n.resolvedLanguage)?.label ??
+                'English'}
+            </Button>
+          </Dropdown>
+        </header>
+        <p>{t('auth.subtitle')}</p>
+        <Form
+          name="login"
+          form={form}
+          onFinish={(values) => run('login', () => onLogin(values))}
+          autoComplete="off"
+          layout="vertical"
+        >
+          <Form.Item
+            name="username"
+            rules={[{ required: true, message: t('auth.pleaseEnterUsername') }]}
+          >
+            <Input
+              prefix={<UserOutlined />}
+              aria-label={t('auth.username')}
+              placeholder={t('auth.username')}
+              size="large"
+            />
+          </Form.Item>
 
-            <Form.Item
-              name="password"
-              rules={[{ required: true, message: t('auth.pleaseEnterPassword') }]}
-            >
-              <Input.Password
-                prefix={<LockOutlined />}
-                placeholder={t('auth.password')}
-                size="large"
-              />
-            </Form.Item>
+          <Form.Item
+            name="password"
+            rules={[{ required: true, message: t('auth.pleaseEnterPassword') }]}
+          >
+            <Input.Password
+              prefix={<LockOutlined />}
+              aria-label={t('auth.password')}
+              placeholder={t('auth.password')}
+              size="large"
+            />
+          </Form.Item>
 
-            <Form.Item name="remember" valuePropName="checked">
-              <Checkbox>{t('auth.rememberPassword')}</Checkbox>
-            </Form.Item>
+          <Form.Item name="remember" valuePropName="checked">
+            <Checkbox>{t('auth.rememberPassword')}</Checkbox>
+          </Form.Item>
 
-            <Form.Item>
-              <Button
-                type="primary"
-                htmlType="submit"
-                loading={loginLoading}
-                size="large"
-                block
-              >
-                {t('auth.login')}
-              </Button>
-            </Form.Item>
-          </Form>
-        </Space>
-      </Card>
-    </div>
-  );
-};
+          <Form.Item>
+            <Button type="primary" htmlType="submit" loading={loginLoading} size="large" block>
+              {t('auth.login')}
+            </Button>
+          </Form.Item>
+        </Form>
+      </section>
+    </main>
+  )
+}
 
-export default Login;
+export default Login

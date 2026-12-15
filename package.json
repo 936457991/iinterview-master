@@ -14,7 +14,7 @@
     "start": "electron-vite preview",
     "dev": "electron-vite dev",
     "build": "electron-vite build",
-    "build:renderer": "vite build src/renderer --outDir out/renderer --config vite.renderer.config.ts",
+    "build:renderer": "vite build --config vite.web.config.mjs --base ./ --outDir ../../out/renderer",
     "build:web": "npm run build:renderer",
     "build:web-only": "vite build --config vite.web.config.mjs --mode production",
     "preview:web": "vite preview --config vite.web.config.mjs",
@@ -33,12 +33,11 @@
     "@electron-toolkit/utils": "^4.0.0",
     "antd": "^5.27.3",
     "axios": "^1.7.9",
-    "copy-to-clipboard": "^3.3.3",
+    "dayjs": "^1.11.18",
     "i18next": "^24.0.5",
     "i18next-browser-languagedetector": "^8.0.2",
     "react-i18next": "^15.1.4",
-    "react-router-dom": "^6.28.0",
-    "socket.io-client": "^4.8.1"
+    "react-router-dom": "^6.28.0"
   },
   "devDependencies": {
     "@electron-toolkit/eslint-config-prettier": "^3.0.0",

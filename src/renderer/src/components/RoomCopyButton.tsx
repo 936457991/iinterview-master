@@ -1,51 +1,52 @@
-import { useEffect, useState } from 'react';
-import { Button, message } from 'antd';
-import { CheckOutlined, CopyOutlined, LoadingOutlined } from '@ant-design/icons';
-import { AppTooltip } from './AppTooltip';
-import { useRequestGuard } from '../hooks/useActionGuard';
+import { useEffect, useState } from 'react'
+import { App, Button } from 'antd'
+import { CheckOutlined, CopyOutlined, LoadingOutlined } from '@ant-design/icons'
+import { useTranslation } from 'react-i18next'
+import { useRequestGuard } from '../hooks/useActionGuard'
 
-interface Props {
-  text: string;
-  label: string;
-  success: string;
-  failure: string;
-  roomCode?: string;
-  hint?: string;
-}
-
-export function RoomCopyButton({ text, label, success, failure, roomCode, hint }: Props) {
-  const { run, pending } = useRequestGuard();
-  const [copiedAt, setCopiedAt] = useState(0);
-  const busy = pending.has('copy');
+export function RoomCopyButton({ roomCode }: { roomCode: string }): React.JSX.Element {
+  const { t } = useTranslation()
+  const { message } = App.useApp()
+  const { run, pending } = useRequestGuard()
+  const [copiedAt, setCopiedAt] = useState(0)
+  const busy = pending.has('copy')
   useEffect(() => {
-    if (!copiedAt) return;
-    const timer = setTimeout(() => setCopiedAt(0), 1200);
-    return () => clearTimeout(timer);
-  }, [copiedAt]);
+    if (!copiedAt) return
+    const timer = setTimeout(() => setCopiedAt(0), 1200)
+    return () => clearTimeout(timer)
+  }, [copiedAt])
 
-  const copy = () => run('copy', async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedAt(Date.now());
-      return true;
-    } catch {
-      setCopiedAt(0);
-      message.error(failure);
-      return false;
-    }
-  });
+  const copy = (): Promise<void> =>
+    run('copy', async () => {
+      try {
+        await navigator.clipboard.writeText(roomCode)
+        setCopiedAt(Date.now())
+        return true
+      } catch {
+        setCopiedAt(0)
+        message.error(t('editor.copyFailed', { roomCode }))
+        return false
+      }
+    })
 
-  const button = <Button size="small" className="room-copy" data-icon-only={!roomCode}
-    data-request-action aria-label={label} aria-busy={busy} onClick={copy}>
-    <span className="room-copy-label" style={{ visibility: busy || copiedAt ? 'hidden' : 'visible' }}>
-      {roomCode ?? <CopyOutlined />}
-    </span>
-    {(busy || !!copiedAt) && <span className="room-copy-feedback" aria-hidden="true">
-      {busy ? <LoadingOutlined /> : <CheckOutlined />}
-    </span>}
-  </Button>;
-  return <>
-    {hint ? <AppTooltip title={hint}>{button}</AppTooltip> : button}
-    <span className="mouse-through-announcement" role="status">{copiedAt && !busy ? success : ''}</span>
-  </>;
+  return (
+    <>
+      <Button
+        type="text"
+        className="room-copy"
+        data-request-action
+        aria-label={t('room.copyRoomCode', { code: roomCode })}
+        title={t('room.copyRoomCode', { code: roomCode })}
+        aria-busy={busy}
+        onClick={copy}
+      >
+        <span className="room-code-label">{t('room.roomCode')}</span>
+        <span className="room-code-value">{roomCode}</span>
+        {busy ? <LoadingOutlined /> : copiedAt ? <CheckOutlined /> : <CopyOutlined />}
+      </Button>
+      <span className="mouse-through-announcement" role="status">
+        {copiedAt && !busy ? t('room.roomCodeCopied') : ''}
+      </span>
+    </>
+  )
 }
