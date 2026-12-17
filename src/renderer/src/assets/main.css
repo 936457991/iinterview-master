@@ -259,7 +259,24 @@ body {
 }
 .room-copy .room-code-label { color: var(--muted); }
 .room-code-value { font-variant-numeric: tabular-nums; max-width: 100px; overflow: hidden; text-overflow: ellipsis; }
-.web-editor { width: 100%; flex: 1; min-height: 0; border: 0; background: var(--panel); color-scheme: normal; }
+.editor-stage { position: relative; flex: 1; min-height: 0; }
+.web-editor { width: 100%; height: 100%; border: 0; display: block; background: var(--panel); color-scheme: normal; }
+.editor-loading {
+  position: absolute;
+  inset: 0;
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 14px;
+  color: var(--muted);
+}
+.editor-loading strong {
+  margin-inline-start: 8px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
 @media (max-width: 1010px) {
   .web-brand { display: none; }
   .external-toolbar { padding: 6px 8px; gap: 5px; }
@@ -341,8 +358,8 @@ label.toolbox-row { cursor: pointer; }
 .toolbox-panel .scroll-settings { margin-top: 6px; font-size: 13px; }
 
 .room-scroll-bar {
-  position: fixed;
-  inset: auto 0 0;
+  position: relative;
+  flex: none;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;

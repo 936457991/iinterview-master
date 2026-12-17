@@ -1,4 +1,4 @@
-import { lazy, Suspense, useContext, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useContext, useEffect, useRef, useState, type RefObject } from 'react'
 import { Button, Popover, Spin } from 'antd'
 import {
   LogoutOutlined,
@@ -268,6 +268,43 @@ interface WorkspaceProps {
 
 type WorkspaceMode = 'code' | 'systemDesign'
 const switchCooldownSeconds = 2
+const entryCountdownSeconds = 5
+
+// Background windows may throttle timers. Recompute from the deadline on each
+// tick and as soon as the workspace becomes visible again.
+function useCountdown(initialSeconds = 0): [number, (duration: number) => void] {
+  const [seconds, setSeconds] = useState(initialSeconds)
+  const [deadline, setDeadline] = useState(() =>
+    initialSeconds ? performance.now() + initialSeconds * 1000 : 0
+  )
+
+  useEffect(() => {
+    if (!deadline) return
+    let timer: number
+    function tick(): void {
+      window.clearTimeout(timer)
+      const remaining = Math.max(0, deadline - performance.now())
+      const left = Math.ceil(remaining / 1000)
+      setSeconds(left)
+      if (left) timer = window.setTimeout(tick, Math.ceil(remaining - (left - 1) * 1000))
+      else setDeadline(0)
+    }
+    tick()
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [deadline])
+
+  return [
+    seconds,
+    (duration) => {
+      setDeadline(performance.now() + duration * 1000)
+      setSeconds(duration)
+    }
+  ]
+}
 
 function WorkspaceView({
   currentRoom,
@@ -282,9 +319,7 @@ function WorkspaceView({
   const { t } = useTranslation()
   const { logout } = useAuth()
   const [preferredView, setPreferredView] = useState<WorkspaceMode>('code')
-  const [switchSeconds, setSwitchSeconds] = useState(0)
-  const switchDeadline = useRef(0)
-  const scrollBarRef = useRef<HTMLDivElement>(null)
+  const [switchSeconds, startSwitchCountdown] = useCountdown()
   const externalToolbarRef = useRef<HTMLDivElement>(null)
   const designView = Boolean(
     currentRoom?.systemDesignUrl && (preferredView === 'systemDesign' || !currentRoom.coderpadUrl)
@@ -294,25 +329,11 @@ function WorkspaceView({
   const [showToolbox, setShowToolbox] = useState(false)
 
   function switchView(next: WorkspaceMode): void {
-    const now = performance.now()
-    if (now < switchDeadline.current) return
+    if (switchSeconds > 0) return
     // Selecting the current fallback pins it without starting a new countdown.
     setPreferredView(next)
-    if (next === viewMode) return
-    switchDeadline.current = now + switchCooldownSeconds * 1000
-    setSwitchSeconds(switchCooldownSeconds)
+    if (next !== viewMode) startSwitchCountdown(switchCooldownSeconds)
   }
-
-  // Anchor each tick to the click so a slow render doesn't extend the lock.
-  useEffect(() => {
-    if (!switchSeconds) return
-    const nextTick = switchDeadline.current - (switchSeconds - 1) * 1000
-    const timer = window.setTimeout(
-      () => setSwitchSeconds(switchSeconds - 1),
-      Math.max(0, Math.ceil(nextTick - performance.now()))
-    )
-    return () => window.clearTimeout(timer)
-  }, [switchSeconds])
 
   const countdown =
     switchSeconds > 0 ? <span className="switch-countdown">{switchSeconds}s</span> : null
@@ -325,50 +346,14 @@ function WorkspaceView({
     return window.electron.ipcRenderer.on('toolbox:changed', listener)
   }, [])
 
-  // Reserve space for both toolbars around the embedded native view.
+  // Keep the native view across mode changes, but release it when leaving the room.
+  const hasEditor = Boolean(externalViewUrl)
   useEffect(() => {
-    if (!isElectron || !window.electron?.ipcRenderer) return
-    const ipc = window.electron.ipcRenderer
-    const toolbar = externalToolbarRef.current
-    const scrollBar = scrollBarRef.current
-    if (!externalViewUrl || !toolbar || !scrollBar) {
-      ipc.invoke('external-editor:clear').catch(() => {})
-      return
-    }
-
-    let top = Math.ceil(toolbar.getBoundingClientRect().bottom)
-    let bottom = Math.ceil(scrollBar.getBoundingClientRect().height)
-    ipc
-      .invoke('external-editor:set', { url: externalViewUrl, viewMode, top, bottom })
-      .catch(() => {})
-    const observer = new ResizeObserver(() => {
-      const height = Math.ceil(toolbar.getBoundingClientRect().bottom)
-      const footerHeight = Math.ceil(scrollBar.getBoundingClientRect().height)
-      if (height === top && footerHeight === bottom) return
-      bottom = footerHeight
-      top = height
-      ipc
-        .invoke('external-editor:toolbar-height', { url: externalViewUrl, top, bottom })
-        .catch(() => {})
-    })
-    observer.observe(toolbar)
-    observer.observe(scrollBar)
-    return () => observer.disconnect()
-  }, [externalViewUrl, viewMode])
-
-  useEffect(() => {
-    if (isElectron && externalViewUrl) {
-      void window.electron.ipcRenderer.invoke('external-editor:editing', Boolean(editing))
-    }
-  }, [editing, externalViewUrl])
-
-  // Release the native editor when the workspace unmounts.
-  useEffect(() => {
-    if (!isElectron || !window.electron?.ipcRenderer) return
+    if (!isElectron || !hasEditor) return
     return () => {
       window.electron.ipcRenderer.invoke('external-editor:clear').catch(() => {})
     }
-  }, [])
+  }, [hasEditor])
 
   const roomCode = currentRoom?.roomCode
   const openCurrentLink = (): void => {
@@ -485,22 +470,14 @@ function WorkspaceView({
           <Spin />
           {t(loading ? 'common.loading' : failed ? 'room.retrying' : 'room.waitingForLink')}
         </section>
-      ) : isElectron ? (
-        <footer ref={scrollBarRef} className="room-scroll-bar">
-          <HoverScrollControls key={externalViewUrl} />
-        </footer>
       ) : (
-        <iframe
-          className="web-editor"
-          key={externalViewUrl}
-          src={externalViewUrl}
-          title={t(designView ? 'room.systemDesign' : 'room.code')}
-          referrerPolicy="no-referrer"
-          sandbox={
-            new URL(externalViewUrl).origin === location.origin
-              ? 'allow-scripts allow-forms'
-              : 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals'
-          }
+        <EmbeddedEditor
+          key={`${viewMode}:${externalViewUrl}`}
+          url={externalViewUrl}
+          viewMode={viewMode}
+          toolbarRef={externalToolbarRef}
+          editing={Boolean(editing)}
+          switchSeconds={switchSeconds}
         />
       )}
       {editing && (
@@ -509,5 +486,96 @@ function WorkspaceView({
         </Suspense>
       )}
     </main>
+  )
+}
+
+interface EmbeddedEditorProps {
+  url: string
+  viewMode: WorkspaceMode
+  toolbarRef: RefObject<HTMLDivElement | null>
+  editing: boolean
+  switchSeconds: number
+}
+
+function EmbeddedEditor({
+  url,
+  viewMode,
+  toolbarRef,
+  editing,
+  switchSeconds
+}: EmbeddedEditorProps): React.JSX.Element {
+  const { t } = useTranslation()
+  const scrollBarRef = useRef<HTMLDivElement>(null)
+  // A mode switch already has a timer. Only start the entry countdown on mount.
+  const [entrySeconds] = useCountdown(switchSeconds ? 0 : entryCountdownSeconds)
+  const seconds = switchSeconds || entrySeconds
+  const visible = seconds === 0
+
+  useEffect(() => {
+    if (!isElectron) return
+    const ipc = window.electron.ipcRenderer
+    const toolbar = toolbarRef.current
+    const scrollBar = scrollBarRef.current
+    if (!toolbar || !scrollBar) return
+
+    let top = Math.ceil(toolbar.getBoundingClientRect().bottom)
+    let bottom = Math.ceil(scrollBar.getBoundingClientRect().height)
+    ipc.invoke('external-editor:set', { url, viewMode, top, bottom }).catch(() => {})
+    const observer = new ResizeObserver(() => {
+      const height = Math.ceil(toolbar.getBoundingClientRect().bottom)
+      const footerHeight = Math.ceil(scrollBar.getBoundingClientRect().height)
+      if (height === top && footerHeight === bottom) return
+      bottom = footerHeight
+      top = height
+      ipc.invoke('external-editor:toolbar-height', { url, top, bottom }).catch(() => {})
+    })
+    observer.observe(toolbar)
+    observer.observe(scrollBar)
+    return () => observer.disconnect()
+  }, [url, viewMode, toolbarRef])
+
+  useEffect(() => {
+    if (isElectron) {
+      void window.electron.ipcRenderer.invoke('external-editor:visibility', {
+        url,
+        visible,
+        editing
+      })
+    }
+  }, [url, visible, editing])
+
+  return (
+    <>
+      <div className="editor-stage">
+        {!isElectron && (
+          <iframe
+            className="web-editor"
+            src={url}
+            title={t(`room.${viewMode}`)}
+            referrerPolicy="no-referrer"
+            inert={!visible}
+            sandbox={
+              new URL(url).origin === location.origin
+                ? 'allow-scripts allow-forms'
+                : 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals'
+            }
+          />
+        )}
+        {!visible && (
+          <section className="editor-loading" role="status">
+            <Spin />
+            <span>
+              {t('common.loading')}
+              <strong>{seconds}s</strong>
+            </span>
+          </section>
+        )}
+      </div>
+      {isElectron && (
+        <footer ref={scrollBarRef} className="room-scroll-bar">
+          <HoverScrollControls />
+        </footer>
+      )}
+    </>
   )
 }

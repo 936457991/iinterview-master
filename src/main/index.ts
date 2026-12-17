@@ -27,6 +27,7 @@ type EditorWindow = BaseWindow & { webContents: Electron.WebContents }
 let mainWindow: EditorWindow | null = null
 let appView: WebContentsView | null = null
 let externalEditorView: WebContentsView | null = null
+let editorInFront = false
 let externalEditorUrl: string | null = null
 let externalEditorInsets = { top: 0, right: 0, bottom: 0, left: 0 }
 let externalEditorBoundsKeepAliveTimer: NodeJS.Timeout | null = null
@@ -107,8 +108,19 @@ async function openToolbox(): Promise<void> {
   }
 }
 
+// Hiding the native view during navigation can give CoderPad a zero-size
+// viewport. Keep it laid out behind the workspace until the overlay closes.
+function setEditorInFront(front: boolean): void {
+  if (!mainWindow || !appView || !externalEditorView || front === editorInFront) return
+  editorInFront = front
+  mainWindow.contentView.addChildView(front ? externalEditorView : appView)
+  if (toolbox) mainWindow.contentView.addChildView(toolbox)
+  syncExternalScroll()
+}
+
 function syncExternalScroll(): void {
-  syncCoderPadScroll(mainWindow, codeViewSelected ? externalEditorView : null, isMouseThrough)
+  const editor = codeViewSelected && editorInFront ? externalEditorView : null
+  syncCoderPadScroll(mainWindow, editor, isMouseThrough)
 }
 
 const MOVE_STEP = 50
@@ -219,7 +231,7 @@ function attachWindow(
   const wasFocused = previous?.isFocused() ?? true
   const wasVisible = previous?.isVisible() ?? true
   win.contentView.addChildView(view)
-  if (externalEditorView) win.contentView.addChildView(externalEditorView)
+  if (externalEditorView) win.contentView.addChildView(externalEditorView, editorInFront ? 1 : 0)
   if (toolbox) win.contentView.addChildView(toolbox)
   mainWindow = win
 
@@ -253,6 +265,7 @@ function attachWindow(
     externalEditorBoundsKeepAliveTimer = null
     externalEditorView?.webContents.close()
     externalEditorView = null
+    editorInFront = false
     externalEditorUrl = null
     appView = null
     view.webContents.close()
@@ -577,16 +590,23 @@ app.whenReady().then(() => {
     mainWindow.setTitleBarOverlay(mode === 'dark' ? titleBars.dark : titleBars.light)
   })
 
-  // A native editor sits above the renderer, including its modal dialogs.
-  ipcMain.handle('external-editor:editing', (event, editing: boolean) => {
-    if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame)
-      return
-    if (editing) {
-      closeToolbox()
-      appView.webContents.focus()
+  // The native editor would cover both the loading screen and the edit dialog.
+  ipcMain.handle(
+    'external-editor:visibility',
+    (event, { url, visible, editing }: { url: string; visible: boolean; editing: boolean }) => {
+      if (
+        event.sender !== appView?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        url !== externalEditorUrl
+      )
+        return
+      if (editing) {
+        closeToolbox()
+        appView.webContents.focus()
+      }
+      setEditorInFront(visible && !editing)
     }
-    externalEditorView?.setVisible(!editing)
-  })
+  )
 
   ipcMain.handle('toolbox:toggle', (event) => {
     if (event.sender !== appView?.webContents || event.senderFrame !== event.sender.mainFrame)
@@ -605,7 +625,7 @@ app.whenReady().then(() => {
       !isMouseThrough ||
       !mainWindow?.isVisible() ||
       mainWindow.isMinimized() ||
-      !externalEditorView ||
+      !editorInFront ||
       event.sender !== appView?.webContents ||
       event.senderFrame !== event.sender.mainFrame
     )
@@ -631,6 +651,7 @@ app.whenReady().then(() => {
       event.senderFrame !== event.sender.mainFrame ||
       !mainWindow?.isVisible() ||
       mainWindow.isMinimized() ||
+      !editorInFront ||
       !externalEditorView ||
       (action !== 'top' && action !== 'up' && action !== 'down')
     )
@@ -734,7 +755,7 @@ app.whenReady().then(() => {
             sandbox: true
           }
         })
-        mainWindow.contentView.addChildView(externalEditorView)
+        mainWindow.contentView.addChildView(externalEditorView, 0)
         const contents = externalEditorView.webContents
         const resetZoom = (): void => resetWebContentsZoom(contents)
         contents.on('before-input-event', closeOnEscape)
@@ -750,6 +771,7 @@ app.whenReady().then(() => {
         })
       }
 
+      setEditorInFront(false)
       // 兼容旧字段 topOffset，同时支持四边 insets
       externalEditorInsets = {
         top: payload?.top ?? payload?.topOffset ?? 0,
@@ -803,6 +825,7 @@ app.whenReady().then(() => {
     syncExternalScroll()
     const editor = externalEditorView
     externalEditorView = null
+    editorInFront = false
     externalEditorInsets = { top: 0, right: 0, bottom: 0, left: 0 }
     externalEditorUrl = null
     if (externalEditorBoundsKeepAliveTimer) {
