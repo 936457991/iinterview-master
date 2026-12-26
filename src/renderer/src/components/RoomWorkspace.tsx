@@ -1,6 +1,8 @@
 import { lazy, Suspense, useContext, useEffect, useRef, useState, type RefObject } from 'react'
 import { Button, Popover, Spin } from 'antd'
 import {
+  ClockCircleOutlined,
+  LinkOutlined,
   LogoutOutlined,
   CodeOutlined,
   FileTextOutlined,
@@ -182,16 +184,18 @@ export default function RoomWorkspace(): React.JSX.Element {
   }, [editing])
 
   // Preserve original settings for editing. Only validated, unexpired links can be opened.
-  const rooms = assigned
-    ?.map((room) => ({
+  const rooms = assigned?.map((room) => {
+    const codeExpired = Boolean(room.coderpadUrl?.trim() && !validCode(room))
+    return {
       ...room,
       editable:
         user?.role === 'admin' ||
         room.members?.some((member) => member.role === 'admin' && member.user.id === user?.id),
-      coderpadUrl: validCode(room) ? usableLink(room.coderpadUrl) : undefined,
+      codeExpired,
+      coderpadUrl: codeExpired ? undefined : usableLink(room.coderpadUrl),
       systemDesignUrl: usableLink(room.systemDesignUrl)
-    }))
-    .filter((room) => room.coderpadUrl || room.systemDesignUrl || room.editable)
+    }
+  })
   const currentRoom =
     rooms?.find((room) => room.id === selectedId) ??
     rooms?.find((room) => room.coderpadUrl || room.systemDesignUrl) ??
@@ -221,7 +225,10 @@ export default function RoomWorkspace(): React.JSX.Element {
     setEditing(null)
   }
 
-  const currentId = currentRoom?.id
+  const currentId =
+    currentRoom?.coderpadUrl || currentRoom?.systemDesignUrl || currentRoom?.editable
+      ? currentRoom.id
+      : undefined
   // Keep an open editor stable when a different assignment is updated.
   useEffect(() => {
     if (currentId) setSelectedId(currentId)
@@ -257,7 +264,7 @@ export default function RoomWorkspace(): React.JSX.Element {
 }
 
 interface WorkspaceProps {
-  currentRoom?: RoomData
+  currentRoom?: RoomData & { codeExpired: boolean }
   loading: boolean
   failed: boolean
   onEdit?: () => void
@@ -306,6 +313,76 @@ function useCountdown(initialSeconds = 0): [number, (duration: number) => void] 
   ]
 }
 
+function WebRoomConfiguration({
+  room,
+  onEdit
+}: {
+  room: RoomData & { codeExpired: boolean }
+  onEdit?: () => void
+}): React.JSX.Element {
+  const { t, i18n } = useTranslation()
+  const links = [
+    { mode: 'code', url: room.coderpadUrl, icon: <CodeOutlined /> },
+    { mode: 'systemDesign', url: room.systemDesignUrl, icon: <FileTextOutlined /> }
+  ] as const
+
+  return (
+    <section className="web-config" aria-labelledby="config-title">
+      <header>
+        <div>
+          <h1 id="config-title">{t('room.configuration')}</h1>
+          {room.name && <p>{room.name}</p>}
+        </div>
+        {onEdit && (
+          <Button className="edit-room" icon={<EditOutlined />} onClick={onEdit}>
+            {t('room.editTitle')}
+          </Button>
+        )}
+      </header>
+      {room.description && <p className="config-description">{room.description}</p>}
+      <div className="config-links">
+        {links.map(({ mode, url, icon }) => {
+          const code = mode === 'code'
+          const expired = code && room.codeExpired
+          const label = t(`room.${mode}`)
+          return (
+            <section key={mode} className="config-row" aria-label={label}>
+              <span className="config-icon">{icon}</span>
+              <div>
+                <h2>{label}</h2>
+                <p role="status" className={expired ? 'expired' : undefined}>
+                  {url ? new URL(url).host : t(expired ? 'room.linkExpired' : 'room.linkMissing')}
+                </p>
+                {code &&
+                  room.coderpadExpiresAt &&
+                  Number.isFinite(Date.parse(room.coderpadExpiresAt)) && (
+                    <p>
+                      {t('room.coderpadExpiresAt')} ·{' '}
+                      {new Date(room.coderpadExpiresAt).toLocaleString(i18n.language)}
+                    </p>
+                  )}
+              </div>
+              <Button
+                type="primary"
+                disabled={!url}
+                icon={<ExportOutlined />}
+                aria-label={t('room.openWorkspace', { name: label })}
+                onClick={() => {
+                  if (url && (!code || validCode(room))) {
+                    window.open(url, '_blank', 'noopener,noreferrer')
+                  }
+                }}
+              >
+                {t('room.enterWebVersion')}
+              </Button>
+            </section>
+          )
+        })}
+      </div>
+    </section>
+  )
+}
+
 function WorkspaceView({
   currentRoom,
   children,
@@ -318,25 +395,36 @@ function WorkspaceView({
 }: React.PropsWithChildren<WorkspaceProps>): React.JSX.Element {
   const { t } = useTranslation()
   const { logout } = useAuth()
-  const [preferredView, setPreferredView] = useState<WorkspaceMode>('code')
+  const [selection, setSelection] = useState<{
+    mode: WorkspaceMode
+    parked?: WorkspaceMode
+  }>()
   const [switchSeconds, startSwitchCountdown] = useCountdown()
   const externalToolbarRef = useRef<HTMLDivElement>(null)
-  const designView = Boolean(
-    currentRoom?.systemDesignUrl && (preferredView === 'systemDesign' || !currentRoom.coderpadUrl)
-  )
-  const viewMode = designView ? 'systemDesign' : 'code'
-  const externalViewUrl = designView ? currentRoom?.systemDesignUrl : currentRoom?.coderpadUrl
+  const links = { code: currentRoom?.coderpadUrl, systemDesign: currentRoom?.systemDesignUrl }
+  // Only auto-select a working link until the user explicitly picks a tab.
+  const viewMode = selection?.mode ?? (!links.code && links.systemDesign ? 'systemDesign' : 'code')
+  const designView = viewMode === 'systemDesign'
+  const externalViewUrl = links[viewMode]
+  const expired = !designView && currentRoom?.codeExpired
+  // Keep the previous editor mounted behind a missing-link notice, preserving unsaved work.
+  const editorMode = externalViewUrl ? viewMode : selection?.parked
+  const editorUrl = editorMode && links[editorMode]
   const [showToolbox, setShowToolbox] = useState(false)
 
+  const switching = switchSeconds > 0 && Boolean(links.code && links.systemDesign)
   function switchView(next: WorkspaceMode): void {
-    if (switchSeconds > 0) return
-    // Selecting the current fallback pins it without starting a new countdown.
-    setPreferredView(next)
-    if (next !== viewMode) startSwitchCountdown(switchCooldownSeconds)
+    if (switching) return
+    if (next === viewMode) {
+      // Pin an automatically selected fallback without reloading it.
+      if (!selection) setSelection({ mode: next })
+      return
+    }
+    setSelection({ mode: next, parked: links[next] ? undefined : editorMode })
+    startSwitchCountdown(links[next] ? switchCooldownSeconds : 0)
   }
 
-  const countdown =
-    switchSeconds > 0 ? <span className="switch-countdown">{switchSeconds}s</span> : null
+  const countdown = switching ? <span className="switch-countdown">{switchSeconds}s</span> : null
 
   useEffect(() => {
     if (!isElectron) return
@@ -347,7 +435,7 @@ function WorkspaceView({
   }, [])
 
   // Keep the native view across mode changes, but release it when leaving the room.
-  const hasEditor = Boolean(externalViewUrl)
+  const hasEditor = Boolean(editorUrl)
   useEffect(() => {
     if (!isElectron || !hasEditor) return
     return () => {
@@ -360,7 +448,7 @@ function WorkspaceView({
     if (!externalViewUrl || !currentRoom || (!designView && !validCode(currentRoom))) return
     window.open(externalViewUrl, '_blank', 'noopener,noreferrer')
   }
-  const nativeToolbox = isElectron && Boolean(externalViewUrl)
+  const nativeToolbox = isElectron && hasEditor
   const toolboxButton = (
     <Button
       type="text"
@@ -373,58 +461,56 @@ function WorkspaceView({
       }
     />
   )
-  const openLabel = t(isElectron ? 'room.enterWebVersion' : 'room.openNewTab')
+  const openLabel = t('room.enterWebVersion')
   return (
     <main className={isElectron ? 'workspace desktop' : 'workspace web'}>
       <header ref={externalToolbarRef} className="external-toolbar">
         {!isElectron && <strong className="web-brand">{t('header.title')}</strong>}
-        <div className="toolbar-primary">
-          {externalViewUrl && currentRoom && (
-            <nav className="view-switch" aria-label={t('room.switchWorkspace')}>
-              {currentRoom.coderpadUrl && (
+        {isElectron && (
+          <div className="toolbar-primary">
+            {currentRoom && (
+              <nav className="view-switch" aria-label={t('room.switchWorkspace')}>
                 <Button
                   type="text"
                   data-request-action
                   icon={designView && countdown ? countdown : <CodeOutlined />}
                   aria-pressed={!designView}
-                  disabled={designView && switchSeconds > 0}
+                  disabled={designView && switching}
                   onClick={() => switchView('code')}
                 >
                   {t('room.code')}
                 </Button>
-              )}
-              {currentRoom.systemDesignUrl && (
                 <Button
                   type="text"
                   data-request-action
                   icon={!designView && countdown ? countdown : <FileTextOutlined />}
                   aria-pressed={designView}
-                  disabled={!designView && switchSeconds > 0}
+                  disabled={!designView && switching}
                   onClick={() => switchView('systemDesign')}
                 >
                   {t('room.systemDesign')}
                 </Button>
-              )}
-            </nav>
-          )}
+              </nav>
+            )}
 
-          <Button
-            key={externalViewUrl}
-            className="open-link"
-            type="primary"
-            icon={<ExportOutlined />}
-            disabled={!externalViewUrl}
-            aria-label={openLabel}
-            title={openLabel}
-            onClick={openCurrentLink}
-          >
-            {openLabel}
-          </Button>
-        </div>
+            <Button
+              key={externalViewUrl}
+              className="open-link"
+              type="primary"
+              icon={<ExportOutlined />}
+              disabled={!externalViewUrl}
+              aria-label={openLabel}
+              title={openLabel}
+              onClick={openCurrentLink}
+            >
+              {openLabel}
+            </Button>
+          </div>
+        )}
         <div className="toolbar-actions">
           {children}
           {roomCode && <RoomCopyButton key={roomCode} roomCode={roomCode} />}
-          {onEdit && (
+          {isElectron && onEdit && (
             <Button
               type="text"
               className="edit-room"
@@ -465,16 +551,34 @@ function WorkspaceView({
           </Button>
         </div>
       </header>
-      {!externalViewUrl ? (
+      {!currentRoom ? (
         <section className="status-screen" role="status">
           <Spin />
-          {t(loading ? 'common.loading' : failed ? 'room.retrying' : 'room.waitingForLink')}
+          {t(
+            loading
+              ? 'common.loading'
+              : failed
+                ? 'room.retrying'
+                : isElectron
+                  ? 'room.waitingForLink'
+                  : 'room.waitingForRoom'
+          )}
         </section>
-      ) : (
+      ) : !isElectron ? (
+        <WebRoomConfiguration room={currentRoom} onEdit={onEdit} />
+      ) : !externalViewUrl ? (
+        <section className="status-screen link-notice" role="status">
+          {expired ? <ClockCircleOutlined /> : <LinkOutlined />}
+          <strong>{t(`room.${viewMode}`)}</strong>
+          {t(expired ? 'room.linkExpired' : 'room.linkMissing')}
+        </section>
+      ) : null}
+      {isElectron && editorMode && editorUrl && (
         <EmbeddedEditor
-          key={`${viewMode}:${externalViewUrl}`}
-          url={externalViewUrl}
-          viewMode={viewMode}
+          key={`${editorMode}:${editorUrl}`}
+          url={editorUrl}
+          viewMode={editorMode}
+          parked={!externalViewUrl}
           toolbarRef={externalToolbarRef}
           editing={Boolean(editing)}
           switchSeconds={switchSeconds}
@@ -492,6 +596,7 @@ function WorkspaceView({
 interface EmbeddedEditorProps {
   url: string
   viewMode: WorkspaceMode
+  parked: boolean
   toolbarRef: RefObject<HTMLDivElement | null>
   editing: boolean
   switchSeconds: number
@@ -500,6 +605,7 @@ interface EmbeddedEditorProps {
 function EmbeddedEditor({
   url,
   viewMode,
+  parked,
   toolbarRef,
   editing,
   switchSeconds
@@ -508,11 +614,10 @@ function EmbeddedEditor({
   const scrollBarRef = useRef<HTMLDivElement>(null)
   // A mode switch already has a timer. Only start the entry countdown on mount.
   const [entrySeconds] = useCountdown(switchSeconds ? 0 : entryCountdownSeconds)
-  const seconds = switchSeconds || entrySeconds
-  const visible = seconds === 0
+  const seconds = Math.max(switchSeconds, entrySeconds)
+  const visible = !parked && seconds === 0
 
   useEffect(() => {
-    if (!isElectron) return
     const ipc = window.electron.ipcRenderer
     const toolbar = toolbarRef.current
     const scrollBar = scrollBarRef.current
@@ -535,33 +640,17 @@ function EmbeddedEditor({
   }, [url, viewMode, toolbarRef])
 
   useEffect(() => {
-    if (isElectron) {
-      void window.electron.ipcRenderer.invoke('external-editor:visibility', {
-        url,
-        visible,
-        editing
-      })
-    }
+    void window.electron.ipcRenderer.invoke('external-editor:visibility', {
+      url,
+      visible,
+      editing
+    })
   }, [url, visible, editing])
 
   return (
     <>
-      <div className="editor-stage">
-        {!isElectron && (
-          <iframe
-            className="web-editor"
-            src={url}
-            title={t(`room.${viewMode}`)}
-            referrerPolicy="no-referrer"
-            inert={!visible}
-            sandbox={
-              new URL(url).origin === location.origin
-                ? 'allow-scripts allow-forms'
-                : 'allow-scripts allow-same-origin allow-forms allow-popups allow-downloads allow-modals'
-            }
-          />
-        )}
-        {!visible && (
+      <div className="editor-stage" hidden={parked}>
+        {!parked && !visible && (
           <section className="editor-loading" role="status">
             <Spin />
             <span>
@@ -571,11 +660,9 @@ function EmbeddedEditor({
           </section>
         )}
       </div>
-      {isElectron && (
-        <footer ref={scrollBarRef} className="room-scroll-bar">
-          <HoverScrollControls />
-        </footer>
-      )}
+      <footer ref={scrollBarRef} className="room-scroll-bar" hidden={parked}>
+        {!parked && <HoverScrollControls />}
+      </footer>
     </>
   )
 }

@@ -35,6 +35,11 @@
     "relogin": "Sign in again"
   },
   "room": {
+    "configuration": "Room settings",
+    "openWorkspace": "Open {{name}} link",
+    "waitingForRoom": "Waiting for a room assignment. Settings will appear here when ready.",
+    "linkMissing": "No link has been configured. Please contact your administrator.",
+    "linkExpired": "This link has expired. Please contact your administrator.",
     "waitingForLink": "Waiting for a code or system design link. It will open automatically when ready.",
     "retrying": "Unable to load your workspace. Retrying…",
     "switchWorkspace": "Switch workspace",
@@ -51,7 +56,6 @@
     },
     "code": "Code",
     "systemDesign": "System design",
-    "openNewTab": "Open in new tab",
     "roomName": "Room Name",
     "roomDescription": "Room Description",
     "coderpadUrl": "Shared code link (optional)",

@@ -35,6 +35,11 @@
     "relogin": "重新登录"
   },
   "room": {
+    "configuration": "房间配置",
+    "openWorkspace": "打开{{name}}链接",
+    "waitingForRoom": "正在等待分配房间，分配后会自动显示配置。",
+    "linkMissing": "未配置链接，请联系管理员",
+    "linkExpired": "链接已过期，请联系管理员",
     "waitingForLink": "正在等待代码或系统设计链接，链接就绪后会自动打开。",
     "retrying": "暂时无法加载页面，正在重试。",
     "switchWorkspace": "切换工作区",
@@ -51,7 +56,6 @@
     },
     "code": "代码",
     "systemDesign": "系统设计",
-    "openNewTab": "新标签页打开",
     "roomName": "房间名称",
     "roomDescription": "房间描述",
     "coderpadUrl": "共享代码链接（可选）",

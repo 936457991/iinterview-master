@@ -63,6 +63,10 @@ body {
   text-align: center;
   color: var(--muted);
 }
+.link-notice { gap: 8px; }
+.link-notice > .anticon { font-size: 24px; color: var(--accent); }
+.link-notice strong { font-size: 16px; color: var(--ink); }
+.room-scroll-bar[hidden] { display: none; }
 .login-screen { min-height: 100%; }
 .login-card {
   width: min(100%, 404px);
@@ -195,6 +199,53 @@ body {
 }
 .desktop .external-toolbar { padding: 4px 8px; }
 .web-brand { font-size: 16px; letter-spacing: -0.04em; margin-right: 6px; }
+.web-config {
+  width: min(680px, calc(100% - 32px));
+  margin: clamp(30px, 9vh, 96px) auto 32px;
+  overflow-wrap: anywhere;
+}
+.web-config header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+.web-config h1, .web-config h2 { margin: 0; color: var(--ink); line-height: 1.35; }
+.web-config h1 { font-size: 26px; letter-spacing: -0.03em; }
+.web-config h2 { font-size: 16px; }
+.web-config p { margin: 4px 0 0; color: var(--muted); }
+.web-config p.expired { color: var(--danger); }
+.web-config .config-description { white-space: pre-wrap; margin-bottom: 16px; }
+.config-links {
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+}
+.config-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 24px;
+}
+.config-row + .config-row { border-top: 1px solid var(--line); }
+.config-icon {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  color: var(--accent);
+  background: var(--selected);
+  font-size: 20px;
+}
+@media (max-width: 520px) {
+  .web-config h1 { font-size: 22px; }
+  .config-row { grid-template-columns: auto minmax(0, 1fr); gap: 12px; padding: 16px; }
+  .config-row .ant-btn { grid-column: 1 / -1; }
+}
 .toolbar-primary, .toolbar-actions {
   gap: 6px;
   min-width: 0;
@@ -260,7 +311,6 @@ body {
 .room-copy .room-code-label { color: var(--muted); }
 .room-code-value { font-variant-numeric: tabular-nums; max-width: 100px; overflow: hidden; text-overflow: ellipsis; }
 .editor-stage { position: relative; flex: 1; min-height: 0; }
-.web-editor { width: 100%; height: 100%; border: 0; display: block; background: var(--panel); color-scheme: normal; }
 .editor-loading {
   position: absolute;
   inset: 0;
@@ -278,7 +328,7 @@ body {
   font-variant-numeric: tabular-nums;
 }
 @media (max-width: 1010px) {
-  .web-brand { display: none; }
+  .web-brand { font-size: 15px; }
   .external-toolbar { padding: 6px 8px; gap: 5px; }
   .external-toolbar .ant-btn { gap: 5px; padding-inline: 7px; }
   .room-copy .room-code-label { display: none; }
@@ -290,6 +340,7 @@ body {
   .workspace-selector { max-width: 108px; }
 }
 @media (max-width: 715px) {
+  .web-brand { display: none; }
   .toolbar-primary { flex: 1 1 auto; }
   .toolbar-actions { flex: 1 1 auto; }
   .workspace-selector { max-width: min(35vw, 180px); }
